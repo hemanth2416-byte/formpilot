@@ -1,4 +1,34 @@
-require("dotenv").config();
+// Load .env file if it exists (local dev only).
+// Railway injects variables directly via environment.
+try {
+  require("dotenv").config();
+} catch (e) {
+  console.log("[Config] No dotenv, using system env vars");
+}
+
+// Read configuration only after dotenv load attempt.
+const BOT_TOKEN = process.env.BOT_TOKEN || "";
+const PORT = process.env.PORT || 3000;
+const SERVER_URL = process.env.SERVER_URL || "";
+
+console.log("[Config] PORT:", PORT);
+console.log("[Config] BOT_TOKEN length:", BOT_TOKEN.length);
+console.log("[Config] BOT_TOKEN prefix:", BOT_TOKEN.substring(0, 10));
+if (SERVER_URL) {
+  console.log("[Config] SERVER_URL:", SERVER_URL);
+}
+
+if (!BOT_TOKEN) {
+  console.error("[FATAL] BOT_TOKEN missing");
+  console.error(
+    "Env keys:",
+    Object.keys(process.env)
+      .filter((k) => !k.toLowerCase().includes("npm"))
+      .join(", ")
+  );
+  process.exit(1);
+}
+
 const express = require("express");
 const { WebSocketServer } = require("ws");
 const TelegramBot = require("node-telegram-bot-api");
@@ -10,15 +40,9 @@ app.use(express.json());
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
-const BOT_TOKEN = process.env.BOT_TOKEN;
-const PORT = process.env.PORT || 3000;
-
-if (!BOT_TOKEN) {
-  console.warn("BOT_TOKEN not in env, using fallback");
-}
-const TOKEN = BOT_TOKEN || '8297924447:AAHgnlAzMdY7El4PVUrdHH0QL5CpkU_-ZEA';
-
+// Create bot with confirmed token.
 const bot = new TelegramBot(BOT_TOKEN, { polling: true });
+console.log("[Bot] Starting with token:", `${BOT_TOKEN.substring(0, 15)}...`);
 
 // telegramId -> { ws, profile, connectedAt, pendingUrl }
 const sessions = new Map();
@@ -402,13 +426,18 @@ bot.on("message", async (msg) => {
 app.get("/", (req, res) => {
   res.json({
     status: "ok",
-    name: "FormPilot Server",
+    service: "FormPilot Server",
     sessions: sessions.size,
-    uptime: process.uptime()
+    botActive: !!bot,
+    uptime: Math.floor(process.uptime())
   });
 });
 
+app.get("/ping", (req, res) => {
+  res.json({ ok: true, ts: Date.now() });
+});
+
 server.listen(PORT, () => {
-  console.log(`FormPilot server on ${PORT}`);
-  console.log(`Bot: ${BOT_TOKEN ? "configured" : "NOT configured"}`);
+  console.log(`[Server] Running on port ${PORT}`);
+  console.log("[Bot] @FormPilotAssistBot active");
 });
