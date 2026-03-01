@@ -198,14 +198,19 @@ wss.on("connection", (ws) => {
         }
 
         case "RECONNECT": {
-          const cId = String(msg.chatId || "").trim();
-          if (!cId) return;
-          sessionChatId = cId;
-          const session = sessions.get(cId) || {};
-          session.ws = ws;
-          session.connectedAt = new Date().toISOString();
-          sessions.set(cId, session);
-          sendWs(ws, { type: "RECONNECTED" });
+          const { chatId } = msg;
+          if (chatId) {
+            sessionChatId = String(chatId);
+            const prev = sessions.get(sessionChatId) || {};
+            sessions.set(sessionChatId, { ...prev, ws });
+            ws.send(JSON.stringify({ type: "RECONNECTED" }));
+            console.log("[Reconnect]", sessionChatId);
+          }
+          break;
+        }
+
+        case "PING": {
+          ws.send(JSON.stringify({ type: "PONG" }));
           break;
         }
 

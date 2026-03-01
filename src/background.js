@@ -35,10 +35,10 @@ const LEGACY_KEYS = [
 ];
 
 // Sprint 40: Telegram <-> Railway socket bridge state
-let fpSocket = null;
+let fpWs = null;
 let fpChatId = null;
 let fpServerUrl = null;
-let reconnectTimer = null;
+let fpReconnectTimer = null;
 let fpPairError = null;
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -133,33 +133,39 @@ function normalizeSocketUrl(url) {
 }
 
 function clearReconnectTimer() {
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
+  if (fpReconnectTimer) {
+    clearTimeout(fpReconnectTimer);
+    fpReconnectTimer = null;
   }
 }
 
-function scheduleReconnect(delayMs = 5000) {
-  clearReconnectTimer();
-  reconnectTimer = setTimeout(() => {
+function scheduleReconnect() {
+  if (fpReconnectTimer) return;
+  fpReconnectTimer = setTimeout(() => {
+    fpReconnectTimer = null;
     connectToServer().catch((err) => {
       console.warn("[FP TG] reconnect failed:", err?.message || err);
     });
-  }, delayMs);
+  }, 5000);
 }
 
 function isSocketOpen() {
-  return Boolean(fpSocket && fpSocket.readyState === WebSocket.OPEN);
+  return Boolean(fpWs && fpWs.readyState === WebSocket.OPEN);
 }
 
 function closeSocket() {
-  if (!fpSocket) return;
+  if (!fpWs) return;
+  const ws = fpWs;
+  fpWs = null;
   try {
-    fpSocket.close();
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    ws.close();
   } catch {
     // ignore
   }
-  fpSocket = null;
 }
 
 async function getTelegramConfig() {
@@ -184,12 +190,18 @@ function compactProfileFields(fields = {}) {
 function socketSend(payload) {
   if (!isSocketOpen()) return false;
   try {
-    fpSocket.send(JSON.stringify(payload));
+    fpWs.send(JSON.stringify(payload));
     return true;
   } catch {
     return false;
   }
 }
+
+setInterval(() => {
+  if (fpWs?.readyState === WebSocket.OPEN) {
+    fpWs.send(JSON.stringify({ type: "PING" }));
+  }
+}, 30000);
 
 async function syncProfileToTelegram() {
   if (!isSocketOpen()) return;
@@ -1804,7 +1816,17 @@ async function handleServerMessage(msg) {
       if (!chatId) return;
       fpChatId = chatId;
       fpPairError = null;
-      await setTelegramConfig({ chatId, paired: true, pairError: null });
+      const cfg = await getTelegramConfig();
+      const serverUrl = String(cfg.serverUrl || fpServerUrl || "").trim();
+      await chrome.storage.local.set({
+        [TELEGRAM_KEY]: {
+          ...cfg,
+          serverUrl,
+          chatId,
+          paired: true,
+          pairError: null
+        }
+      });
       await syncProfileToTelegram();
       break;
     }
@@ -1835,6 +1857,10 @@ async function handleServerMessage(msg) {
         await saveProfile(null, { fields: { [key]: msg.value } }, { hostname: "telegram" });
       }
       await triggerFillOnActiveTab();
+      break;
+    }
+
+    case "PONG": {
       break;
     }
 
@@ -1870,9 +1896,9 @@ async function connectToServer(force = false) {
   closeSocket();
   fpServerUrl = wsUrl;
   fpChatId = chatId;
-  fpSocket = new WebSocket(wsUrl);
+  fpWs = new WebSocket(wsUrl);
 
-  fpSocket.onopen = async () => {
+  fpWs.onopen = async () => {
     console.log("[FP TG] server connected");
     fpPairError = null;
     socketSend({ type: "RECONNECT", chatId: fpChatId });
@@ -1887,7 +1913,7 @@ async function connectToServer(force = false) {
     }
   };
 
-  fpSocket.onmessage = async (event) => {
+  fpWs.onmessage = async (event) => {
     try {
       const msg = JSON.parse(event.data);
       await handleServerMessage(msg);
@@ -1896,12 +1922,13 @@ async function connectToServer(force = false) {
     }
   };
 
-  fpSocket.onclose = () => {
+  fpWs.onclose = () => {
     console.log("[FP TG] server disconnected");
-    scheduleReconnect(5000);
+    fpWs = null;
+    scheduleReconnect();
   };
 
-  fpSocket.onerror = (err) => {
+  fpWs.onerror = (err) => {
     console.warn("[FP TG] socket error:", err?.message || err);
   };
 
@@ -1935,9 +1962,9 @@ async function pairWithCode(code, serverUrl) {
     pairError: null
   });
 
-  fpSocket = new WebSocket(wsUrl);
+  fpWs = new WebSocket(wsUrl);
 
-  fpSocket.onopen = async () => {
+  fpWs.onopen = async () => {
     console.log("[FP TG] pairing socket opened");
     const state = await getState();
     const profile = state.profilesById?.[state.activeProfileId] || null;
@@ -1948,7 +1975,7 @@ async function pairWithCode(code, serverUrl) {
     });
   };
 
-  fpSocket.onmessage = async (event) => {
+  fpWs.onmessage = async (event) => {
     try {
       const msg = JSON.parse(event.data);
       if (msg.type === "PAIR_FAILED") {
@@ -1962,14 +1989,15 @@ async function pairWithCode(code, serverUrl) {
     }
   };
 
-  fpSocket.onclose = () => {
+  fpWs.onclose = () => {
     console.log("[FP TG] pairing socket closed");
+    fpWs = null;
     if (fpChatId) {
-      scheduleReconnect(5000);
+      scheduleReconnect();
     }
   };
 
-  fpSocket.onerror = (err) => {
+  fpWs.onerror = (err) => {
     fpPairError = "Pairing failed";
     console.warn("[FP TG] pair socket error:", err?.message || err);
   };
@@ -2006,6 +2034,19 @@ async function handleGetTelegramStatus(_payload, sender) {
     serverUrl: cfg.serverUrl || null,
     pairError: cfg.pairError || fpPairError || null
   };
+}
+
+async function initTelegramSocketOnStartup() {
+  const cfg = await getTelegramConfig();
+  const serverUrlRaw = String(cfg.serverUrl || "").trim();
+  const chatId = String(cfg.chatId || "").trim();
+  if (!serverUrlRaw || !chatId) {
+    return { ok: false, reason: "not_configured" };
+  }
+
+  fpChatId = chatId;
+  fpServerUrl = normalizeSocketUrl(serverUrlRaw) || serverUrlRaw;
+  return await connectToServer();
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -2133,7 +2174,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   await migrateToV3();
   const state = await getState();
   await migrateEncryptedProfiles(state);
-  await connectToServer().catch(() => {});
+  await initTelegramSocketOnStartup().catch(() => {});
   if (details.reason === "install") {
     chrome.tabs.create({ url: chrome.runtime.getURL("onboarding/onboarding.html") });
   }
@@ -2143,7 +2184,7 @@ chrome.runtime.onStartup.addListener(async () => {
   await migrateToV3();
   const state = await getState();
   await migrateEncryptedProfiles(state);
-  await connectToServer().catch(() => {});
+  await initTelegramSocketOnStartup().catch(() => {});
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -2167,5 +2208,5 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 // Best-effort reconnect for already paired Telegram sessions when the
 // service worker wakes outside onStartup/onInstalled hooks.
-connectToServer().catch(() => {});
+initTelegramSocketOnStartup().catch(() => {});
 
