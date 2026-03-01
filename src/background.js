@@ -24,6 +24,12 @@ const TELEGRAM_PENDING_URL_KEY = "fp_pending_url";
 const TELEGRAM_KEEPALIVE_ALARM = "fpKeepAlive";
 const TELEGRAM_KEEPALIVE_MINUTES = 0.4;
 const TELEGRAM_INIT_HOOK = "initTelegramSocketOnStartup";
+const TELEGRAM_ACTIONS = {
+  FILL_COMPLETE: "TELEGRAM_FILL_COMPLETE",
+  PAGE_COMPLETE: "TELEGRAM_PAGE_COMPLETE",
+  SUBMITTED: "TELEGRAM_SUBMITTED",
+  SUBMIT_FAILED: "TELEGRAM_SUBMIT_FAILED"
+};
 const LEGACY_KEYS = [
   "profile",
   "profiles",
@@ -233,21 +239,150 @@ async function syncProfileToTelegram() {
   socketSend({ type: "PROFILE_SYNC", profile: profileFields });
 }
 
+function compactFilledForTelegram(filled = []) {
+  return (Array.isArray(filled) ? filled : [])
+    .map((item) => ({
+      label: String(item?.label || item?.key || item?.fieldId || "Field").trim(),
+      value: String(item?.value ?? "").trim(),
+      key: String(item?.key || item?.fieldKey || "").trim()
+    }))
+    .filter((item) => item.label);
+}
+
+function compactSkippedForTelegram(skipped = []) {
+  return (Array.isArray(skipped) ? skipped : [])
+    .map((item) => ({
+      label: String(item?.label || item?.key || item?.fieldId || "Field").trim(),
+      key: String(item?.key || item?.fieldKey || "").trim(),
+      reason: String(item?.reason || "unfilled").trim(),
+      type: String(item?.type || "").trim(),
+      options: Array.isArray(item?.options) ? item.options.slice(0, 6) : []
+    }))
+    .filter((item) => item.label);
+}
+
+function buildFillReport(payload = {}) {
+  const {
+    filled = [],
+    skipped = [],
+    pageTitle = "",
+    pageNumber = 1,
+    autoAdvanced = false,
+    companyName = "",
+    isLastPage = false
+  } = payload;
+
+  let msg = "";
+  const heading = String(companyName || "").trim() || String(pageTitle || "").trim();
+  if (heading) {
+    msg += `\uD83D\uDCCB ${heading}\n`;
+  }
+  if (Number(pageNumber || 1) > 1) {
+    msg += `Page ${Number(pageNumber)}\n`;
+  }
+  msg += "\n";
+
+  const safeFilled = compactFilledForTelegram(filled);
+  if (safeFilled.length > 0) {
+    safeFilled.forEach((field) => {
+      const val = String(field.value || "").slice(0, 30);
+      msg += `\u2705 ${field.label}: ${val}\n`;
+    });
+  }
+
+  if (autoAdvanced) {
+    msg += "\n\u23ED Moving to next page...\n";
+  } else if (isLastPage) {
+    msg += "\n";
+  }
+
+  const safeSkipped = compactSkippedForTelegram(skipped);
+  if (safeSkipped.length > 0) {
+    const sample = safeSkipped.slice(0, 3).map((item) => item.label).join(", ");
+    msg += `\nNeed input: ${sample}`;
+  }
+
+  return msg.trim();
+}
+
 async function notifyFillComplete(
-  filled = [],
+  payloadOrFilled = [],
   skipped = [],
   aiCount = 0,
   resumeUploaded = false,
   pageTitle = ""
 ) {
   if (!isSocketOpen()) return;
+  const payload = (
+    payloadOrFilled &&
+    typeof payloadOrFilled === "object" &&
+    !Array.isArray(payloadOrFilled)
+  )
+    ? payloadOrFilled
+    : {
+      filled: payloadOrFilled,
+      skipped,
+      aiCount,
+      resumeUploaded,
+      pageTitle
+    };
+
+  const normalized = {
+    filled: compactFilledForTelegram(payload.filled),
+    skipped: compactSkippedForTelegram(payload.skipped),
+    aiCount: Number(payload.aiCount || 0),
+    resumeUploaded: Boolean(payload.resumeUploaded),
+    pageTitle: String(payload.pageTitle || ""),
+    pageNumber: Math.max(1, Number(payload.pageNumber || 1)),
+    totalPages: Math.max(1, Number(payload.totalPages || payload.pageNumber || 1)),
+    autoAdvanced: Boolean(payload.autoAdvanced),
+    companyName: String(payload.companyName || ""),
+    isLastPage: Boolean(payload.isLastPage)
+  };
+
   socketSend({
     type: "FILL_COMPLETE",
-    filled: Array.isArray(filled) ? filled : [],
-    skipped: Array.isArray(skipped) ? skipped : [],
-    aiCount: Number(aiCount || 0),
-    resumeUploaded: Boolean(resumeUploaded),
-    pageTitle: String(pageTitle || "")
+    ...normalized,
+    reportText: buildFillReport(normalized)
+  });
+}
+
+async function notifyPageComplete(payload = {}) {
+  if (!isSocketOpen()) return;
+  const normalized = {
+    pageNumber: Math.max(1, Number(payload.pageNumber || 1)),
+    filled: compactFilledForTelegram(payload.filled),
+    skipped: compactSkippedForTelegram(payload.skipped),
+    autoAdvancing: Boolean(payload.autoAdvancing),
+    companyName: String(payload.companyName || ""),
+    isLastPage: Boolean(payload.isLastPage)
+  };
+  socketSend({
+    type: "PAGE_COMPLETE",
+    ...normalized,
+    reportText: buildFillReport({
+      ...normalized,
+      autoAdvanced: normalized.autoAdvancing
+    })
+  });
+}
+
+async function notifySubmitted(payload = {}) {
+  if (!isSocketOpen()) return;
+  socketSend({
+    type: "SUBMITTED",
+    companyName: String(payload.companyName || ""),
+    pageTitle: String(payload.pageTitle || "")
+  });
+}
+
+async function notifySubmitFailed(payload = {}) {
+  if (!isSocketOpen()) return;
+  socketSend({
+    type: "SUBMIT_FAILED",
+    reason: String(payload.reason || "Submit button not found"),
+    companyName: String(payload.companyName || ""),
+    pageTitle: String(payload.pageTitle || "")
   });
 }
 
@@ -1269,18 +1404,23 @@ async function handleFillActiveProfile(payload, sender) {
     }
 
     // Sprint 40: Forward fill summary to Telegram when paired.
-    try {
-      const summaryTab = await chrome.tabs.get(tabId).catch(() => null);
-      await notifyFillComplete(
-        out?.filled || [],
-        out?.skipped || [],
-        Number(out?.aiFilledCount || 0),
-        Number(out?.fileUploadedCount || 0) > 0,
-        summaryTab?.title || ""
-      );
-    } catch (_) {
-      // Non-fatal - Telegram bridge should never break fills.
-    }
+      try {
+        const summaryTab = await chrome.tabs.get(tabId).catch(() => null);
+        await notifyFillComplete({
+          filled: out?.filled || [],
+          skipped: out?.skipped || [],
+          aiCount: Number(out?.aiFilledCount || 0),
+          resumeUploaded: Number(out?.fileUploadedCount || 0) > 0,
+          pageTitle: summaryTab?.title || "",
+          pageNumber: 1,
+          totalPages: 1,
+          autoAdvanced: false,
+          companyName: "",
+          isLastPage: false
+        });
+      } catch (_) {
+        // Non-fatal - Telegram bridge should never break fills.
+      }
 
     return out;
   } catch (err) {
@@ -1814,6 +1954,18 @@ async function triggerFillOnActiveTab() {
   return await triggerFillOnTab(tab.id);
 }
 
+async function sendTelegramCommandToActiveTab(message = {}) {
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = tabs?.[0];
+  if (!tab?.id) return { ok: false, error: "No active tab" };
+  try {
+    const res = await chrome.tabs.sendMessage(tab.id, message);
+    return res || { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
+
 async function handleOpenAndFill(url) {
   const target = String(url || "").trim();
   if (!/^https?:\/\//i.test(target)) {
@@ -1878,7 +2030,35 @@ async function handleServerMessage(msg) {
       if (key) {
         await saveProfile(null, { fields: { [key]: msg.value } }, { hostname: "telegram" });
       }
-      await triggerFillOnActiveTab();
+      if (msg.fillNow !== false) {
+        await triggerFillOnActiveTab();
+      }
+      break;
+    }
+
+    case "FILL_FIELD": {
+      await sendTelegramCommandToActiveTab({
+        type: "FORMPILOT_TELEGRAM_FILL_FIELD",
+        fieldId: String(msg.fieldId || ""),
+        fieldLabel: String(msg.fieldLabel || ""),
+        key: String(msg.key || ""),
+        value: msg.value
+      });
+      break;
+    }
+
+    case "UPDATE_FIELD": {
+      await sendTelegramCommandToActiveTab({
+        type: "FORMPILOT_TELEGRAM_UPDATE_FIELD",
+        instruction: String(msg.instruction || "")
+      });
+      break;
+    }
+
+    case "SUBMIT_FORM": {
+      await sendTelegramCommandToActiveTab({
+        type: "FORMPILOT_TELEGRAM_SUBMIT_FORM"
+      });
       break;
     }
 
@@ -2069,6 +2249,38 @@ async function handleGetTelegramStatus(_payload, sender) {
   };
 }
 
+async function handleTelegramFillComplete(payload, sender) {
+  if (!sender?.tab) {
+    throw new Error("TELEGRAM_FILL_COMPLETE: unauthorized");
+  }
+  await notifyFillComplete(payload || {});
+  return { ok: true };
+}
+
+async function handleTelegramPageComplete(payload, sender) {
+  if (!sender?.tab) {
+    throw new Error("TELEGRAM_PAGE_COMPLETE: unauthorized");
+  }
+  await notifyPageComplete(payload || {});
+  return { ok: true };
+}
+
+async function handleTelegramSubmitted(payload, sender) {
+  if (!sender?.tab) {
+    throw new Error("TELEGRAM_SUBMITTED: unauthorized");
+  }
+  await notifySubmitted(payload || {});
+  return { ok: true };
+}
+
+async function handleTelegramSubmitFailed(payload, sender) {
+  if (!sender?.tab) {
+    throw new Error("TELEGRAM_SUBMIT_FAILED: unauthorized");
+  }
+  await notifySubmitFailed(payload || {});
+  return { ok: true };
+}
+
 async function initTelegramSocketOnStartup() {
   const cfg = await getTelegramConfig();
   const serverUrlRaw = String(cfg.serverUrl || "").trim();
@@ -2150,7 +2362,11 @@ const BG_ACTION_HANDLERS = {
   // Sprint 40: Telegram + Railway bridge
   [BG_ACTIONS.CONNECT_TELEGRAM]:    handleConnectTelegram,
   [BG_ACTIONS.PAIR_CODE]:           handlePairCode,
-  [BG_ACTIONS.GET_TELEGRAM_STATUS]: handleGetTelegramStatus
+  [BG_ACTIONS.GET_TELEGRAM_STATUS]: handleGetTelegramStatus,
+  [TELEGRAM_ACTIONS.FILL_COMPLETE]: handleTelegramFillComplete,
+  [TELEGRAM_ACTIONS.PAGE_COMPLETE]: handleTelegramPageComplete,
+  [TELEGRAM_ACTIONS.SUBMITTED]:     handleTelegramSubmitted,
+  [TELEGRAM_ACTIONS.SUBMIT_FAILED]: handleTelegramSubmitFailed
 };
 
 async function handleFpBg(message, sender) {

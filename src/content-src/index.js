@@ -45,6 +45,265 @@ let lastFillStats = {};
 let cachedIframeProfile = null;
 
 let botApi = null;
+let fpCurrentPageNumber = 1;
+let fpAllFilledAcrossPages = [];
+let fpLastFillUrl = "";
+let fpLastFillAt = 0;
+
+function normalizeReportText(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
+
+function titleCaseToken(input) {
+  const token = String(input || "").trim();
+  if (!token) return "";
+  return token
+    .split(/[\s._-]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .join(" ");
+}
+
+function extractCompanyName() {
+  try {
+    const title = normalizeReportText(document.title);
+    const hostname = String(window.location.hostname || "").toLowerCase();
+    const pathname = String(window.location.pathname || "");
+
+    const titleMatchers = [
+      /\bat\s+([A-Z][A-Za-z0-9&.' -]{1,60})/i,
+      /\bwith\s+([A-Z][A-Za-z0-9&.' -]{1,60})/i,
+      /^([A-Z][A-Za-z0-9&.' -]{1,60})\s*(?:careers?|jobs?|application|hiring)/i,
+      /(?:careers?|jobs?)\s*(?:at|with)\s*([A-Z][A-Za-z0-9&.' -]{1,60})/i
+    ];
+    for (const pattern of titleMatchers) {
+      const match = title.match(pattern);
+      if (match?.[1]) {
+        return normalizeReportText(match[1]);
+      }
+    }
+
+    const workdayMatch = hostname.match(/^([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com$/i)
+      || hostname.match(/^([a-z0-9-]+)\.myworkdayjobs\.com$/i);
+    if (workdayMatch?.[1]) {
+      return titleCaseToken(workdayMatch[1]);
+    }
+
+    const leverMatch = hostname.match(/^jobs\.lever\.co$/i) && pathname.split("/").filter(Boolean)[0];
+    if (leverMatch) {
+      return titleCaseToken(leverMatch);
+    }
+
+    const greenhouseMatch =
+      ((hostname.includes("greenhouse.io") || hostname.includes("greenhouse.com"))
+        && pathname.split("/").filter(Boolean)[0])
+      || (hostname.match(/^boards\.greenhouse\.io$/i) && pathname.split("/").filter(Boolean)[0]);
+    if (greenhouseMatch) {
+      return titleCaseToken(greenhouseMatch);
+    }
+
+    const hostParts = hostname.split(".").filter(Boolean);
+    if (hostParts.length > 0) {
+      const blocked = new Set([
+        "www",
+        "jobs",
+        "careers",
+        "boards",
+        "apply",
+        "app",
+        "myworkdayjobs",
+        "wd1",
+        "wd2",
+        "wd3",
+        "wd4",
+        "wd5",
+        "wd10"
+      ]);
+      for (const part of hostParts) {
+        if (blocked.has(part)) continue;
+        if (part.length < 2) continue;
+        return titleCaseToken(part);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return "";
+}
+
+function sendTelegramBridgeMessage(action, payload = {}) {
+  return chrome.runtime.sendMessage({
+    type: "FP_BG",
+    action,
+    payload
+  }).catch(() => ({ ok: false }));
+}
+
+function reportFilledField(item = {}) {
+  const label = normalizeReportText(item.label || item.key || item.fieldId || "Field");
+  const valueRaw = item.value;
+  const value = Array.isArray(valueRaw)
+    ? valueRaw.join(", ")
+    : normalizeReportText(valueRaw ?? "");
+  return {
+    label: label || "Field",
+    value,
+    key: normalizeReportText(item.key || item.fieldKey || "")
+  };
+}
+
+function reportSkippedField(item = {}) {
+  return {
+    label: normalizeReportText(item.label || item.key || item.fieldId || "Field"),
+    key: normalizeReportText(item.key || item.fieldKey || ""),
+    reason: normalizeReportText(item.reason || "unfilled"),
+    type: normalizeReportText(item.type || ""),
+    options: Array.isArray(item.options) ? item.options.slice(0, 6) : []
+  };
+}
+
+function findVisibleButton(patterns = []) {
+  const buttons = Array.from(
+    document.querySelectorAll(
+      "button, input[type='submit'], input[type='button'], a[role='button'], [role='button']"
+    )
+  );
+  return buttons.find((btn) => {
+    if (!(btn instanceof Element)) return false;
+    const style = window.getComputedStyle(btn);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    const rect = btn.getBoundingClientRect();
+    if (!(rect.width > 0 || rect.height > 0)) return false;
+    const txt = normalizeReportText(
+      btn.textContent || btn.value || btn.getAttribute("aria-label") || ""
+    );
+    return patterns.some((pattern) => pattern.test(txt));
+  }) || null;
+}
+
+function getElementLabel(el) {
+  if (!(el instanceof Element)) return "";
+  const aria = normalizeReportText(el.getAttribute("aria-label") || "");
+  if (aria) return aria;
+  const placeholder = normalizeReportText(el.getAttribute("placeholder") || "");
+  if (placeholder) return placeholder;
+  const id = normalizeReportText(el.getAttribute("id") || "");
+  if (id) {
+    const lbl = document.querySelector(`label[for="${CSS.escape(id)}"]`);
+    const text = normalizeReportText(lbl?.textContent || "");
+    if (text) return text;
+  }
+  const wrapping = el.closest("label");
+  if (wrapping) {
+    const text = normalizeReportText(wrapping.textContent || "");
+    if (text) return text;
+  }
+  return normalizeReportText(el.getAttribute("name") || id || "");
+}
+
+function collectTelegramFieldCandidates() {
+  return Array.from(
+    document.querySelectorAll(
+      "input:not([type='hidden']):not([type='file']), textarea, select, [role='textbox'], [role='combobox'], [role='listbox']"
+    )
+  ).filter((el) => {
+    if (!(el instanceof Element)) return false;
+    if (el.closest?.("#formpilot-ui-host, #fp-bot-root, [data-fp-ui='true'], [data-fp-ignore='true']")) {
+      return false;
+    }
+    if (el.hasAttribute("disabled")) return false;
+    return true;
+  });
+}
+
+function findTelegramTargetField({ fieldId = "", fieldLabel = "", key = "" } = {}) {
+  const normalizedId = normalizeReportText(fieldId);
+  const normalizedLabel = normalizeReportText(fieldLabel).toLowerCase();
+  const normalizedKey = normalizeReportText(key).toLowerCase();
+
+  if (normalizedId) {
+    const token = normalizedId.includes(":") ? normalizedId.split(":").pop() : normalizedId;
+    const byId = document.getElementById(token);
+    if (byId) return byId;
+    const byName = document.querySelector(`[name="${CSS.escape(token)}"]`);
+    if (byName) return byName;
+  }
+
+  if (normalizedKey) {
+    const byName = document.querySelector(`[name="${CSS.escape(normalizedKey)}"]`);
+    if (byName) return byName;
+    const byId = document.getElementById(normalizedKey);
+    if (byId) return byId;
+  }
+
+  const candidates = collectTelegramFieldCandidates();
+  if (normalizedLabel) {
+    const exact = candidates.find((el) => getElementLabel(el).toLowerCase() === normalizedLabel);
+    if (exact) return exact;
+    const fuzzy = candidates.find((el) => {
+      const label = getElementLabel(el).toLowerCase();
+      return label.includes(normalizedLabel) || normalizedLabel.includes(label);
+    });
+    if (fuzzy) return fuzzy;
+  }
+
+  return candidates[0] || null;
+}
+
+function parseUpdateInstruction(instruction) {
+  const text = normalizeReportText(instruction);
+  if (!text) return null;
+  const match = text.match(/^(.+?)\s*(?:=|:|\bis\b)\s*(.+)$/i);
+  if (!match) return null;
+  return {
+    fieldLabel: normalizeReportText(match[1]),
+    value: normalizeReportText(match[2])
+  };
+}
+
+async function applyTelegramFillField(payload = {}) {
+  const value = payload?.value;
+  if (value === null || value === undefined || String(value).trim() === "") {
+    return { ok: false, error: "Missing value" };
+  }
+  const target = findTelegramTargetField(payload);
+  if (!target) {
+    return { ok: false, error: "Field not found" };
+  }
+
+  const ok = fillField(target, value);
+  if (!ok) {
+    return { ok: false, error: "Could not fill target field" };
+  }
+  return { ok: true, fieldLabel: getElementLabel(target) || payload.fieldLabel || "Field" };
+}
+
+async function submitFormFromTelegram() {
+  const submitBtn = findVisibleButton([
+    /^submit$/i,
+    /^apply$/i,
+    /^apply now$/i,
+    /^send$/i,
+    /^complete application$/i,
+    /^submit application$/i
+  ]);
+
+  if (submitBtn) {
+    submitBtn.click();
+    await sendTelegramBridgeMessage("TELEGRAM_SUBMITTED", {
+      companyName: extractCompanyName(),
+      pageTitle: document.title
+    });
+    return { ok: true };
+  }
+
+  await sendTelegramBridgeMessage("TELEGRAM_SUBMIT_FAILED", {
+    reason: "Submit button not found",
+    companyName: extractCompanyName(),
+    pageTitle: document.title
+  });
+  return { ok: false, error: "Submit button not found" };
+}
 
 console.log("[FormPilot] content script loaded", {
   url: location.href,
@@ -59,7 +318,7 @@ if (IS_TOP_FRAME) {
   setupIframeFillListener();
 }
 
-chrome.runtime.onMessage.addListener((message) => {
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message !== "object") return;
   if (
     message.type === "FORMPILOT_STATE_UPDATE" ||
@@ -67,6 +326,44 @@ chrome.runtime.onMessage.addListener((message) => {
     message.type === "formpilot:state"
   ) {
     botApi?.updateState?.(message.payload || message);
+    return;
+  }
+
+  if (message.type === "FORMPILOT_TELEGRAM_FILL_FIELD") {
+    (async () => {
+      const result = await applyTelegramFillField({
+        fieldId: message.fieldId,
+        fieldLabel: message.fieldLabel,
+        key: message.key,
+        value: message.value
+      });
+      sendResponse(result);
+    })();
+    return true;
+  }
+
+  if (message.type === "FORMPILOT_TELEGRAM_UPDATE_FIELD") {
+    (async () => {
+      const parsed = parseUpdateInstruction(message.instruction);
+      if (!parsed) {
+        sendResponse({ ok: false, error: "Could not parse update instruction" });
+        return;
+      }
+      const result = await applyTelegramFillField({
+        fieldLabel: parsed.fieldLabel,
+        value: parsed.value
+      });
+      sendResponse(result);
+    })();
+    return true;
+  }
+
+  if (message.type === "FORMPILOT_TELEGRAM_SUBMIT_FORM") {
+    (async () => {
+      const result = await submitFormFromTelegram();
+      sendResponse(result);
+    })();
+    return true;
   }
 });
 
@@ -1890,11 +2187,21 @@ Just the question, nothing else.`;
     });
   }
 
-  async function handlePostFill(answerable = []) {
-    if (answerable.length > 0) return false;
+  async function handlePostFill(answerable = [], reportContext = {}) {
+    const beforeAction = typeof reportContext.onBeforeAction === "function"
+      ? reportContext.onBeforeAction
+      : async () => {};
+
+    if (answerable.length > 0) {
+      await beforeAction({ autoAdvancing: false, isLastPage: false, handled: false });
+      return { handled: false, autoAdvanced: false, isLastPage: false };
+    }
 
     const prefs = await getPreferences();
-    if (prefs.autoAdvance === false) return false;
+    if (prefs.autoAdvance === false) {
+      await beforeAction({ autoAdvancing: false, isLastPage: true, handled: false });
+      return { handled: false, autoAdvanced: false, isLastPage: true };
+    }
 
     await sleep(500);
     const nextBtn = findButton([
@@ -1916,20 +2223,27 @@ Just the question, nothing else.`;
       submitBtn.style.outlineOffset = "4px";
       addBotMessage("\uD83C\uDF89 Application complete! Review and click Submit \u2705");
       pushConversation("assistant", "Application complete! Review and click Submit.");
-      return true;
+      await beforeAction({ autoAdvancing: false, isLastPage: true, handled: true });
+      return { handled: true, autoAdvanced: false, isLastPage: true };
     }
 
-    if (!nextBtn) return false;
+    if (!nextBtn) {
+      await beforeAction({ autoAdvancing: false, isLastPage: true, handled: false });
+      return { handled: false, autoAdvanced: false, isLastPage: true };
+    }
+
+    await beforeAction({ autoAdvancing: true, isLastPage: false, handled: true });
 
     addBotMessage("Moving to next page \uD83D\uDE80");
     pushConversation("assistant", "Moving to next page.");
     await sleep(600);
     nextBtn.click();
+    fpCurrentPageNumber += 1;
     await waitForPageChange();
     window.setTimeout(() => {
       triggerFillWithConfirm(false);
     }, 0);
-    return true;
+    return { handled: true, autoAdvanced: true, isLastPage: false };
   }
 
   function startFieldObserver() {
@@ -1981,6 +2295,18 @@ Just the question, nothing else.`;
     const aiFilled = Number(result?.aiFilledCount || 0);
     const profileFilled = Number(result?.profileFilledCount || Math.max(0, totalFilled - aiFilled));
     const mins = calculateMinutesSaved(totalFilled);
+    const fileUploadedCount = Number(result?.fileUploadedCount || 0);
+    const completedPageNumber = Math.max(1, fpCurrentPageNumber);
+
+    const pageUrl = `${location.origin}${location.pathname}`;
+    if (!fpLastFillUrl) {
+      fpLastFillUrl = pageUrl;
+    } else if (fpLastFillUrl !== pageUrl && Date.now() - fpLastFillAt > 15000) {
+      fpCurrentPageNumber = 1;
+      fpAllFilledAcrossPages = [];
+    }
+    fpLastFillUrl = pageUrl;
+    fpLastFillAt = Date.now();
 
     const coverSkipId = result?.coverLetterField?.fieldId || "";
     const allSkipped = (result?.skipped || []).filter((s) => {
@@ -1997,6 +2323,24 @@ Just the question, nothing else.`;
       uniqueSeen.add(label);
       return true;
     });
+
+    const reportFilled = (result?.filled || [])
+      .map((item) => reportFilledField(item))
+      .filter((item) => item.label);
+    const reportSkipped = uniqueSkipped.map((item) => reportSkippedField(item));
+
+    const seenAcross = new Set(
+      fpAllFilledAcrossPages.map((item) =>
+        `${String(item?.label || "").toLowerCase()}::${String(item?.value || "").toLowerCase()}`
+      )
+    );
+    for (const item of reportFilled) {
+      const sig = `${String(item.label || "").toLowerCase()}::${String(item.value || "").toLowerCase()}`;
+      if (!seenAcross.has(sig)) {
+        seenAcross.add(sig);
+        fpAllFilledAcrossPages.push(item);
+      }
+    }
 
     const answerable = uniqueSkipped.filter((field) => {
       const reasonCode = normalizeSkipReason(field?.reason);
@@ -2028,10 +2372,9 @@ Just the question, nothing else.`;
     addBotMessage(summary);
     pushConversation("assistant", summary);
 
-    const fileUploadedCount = Number(result?.fileUploadedCount || 0);
     if (fileUploadedCount > 0) {
       addBotMessage("\uD83D\uDCCE Resume uploaded automatically \u2705");
-      pushConversation("assistant", "Resume uploaded automatically ✅");
+      pushConversation("assistant", "Resume uploaded automatically.");
     }
 
     const aiPreviews = Array.isArray(result?.aiPreviews) ? result.aiPreviews : [];
@@ -2054,8 +2397,39 @@ Just the question, nothing else.`;
       pushConversation("assistant", manualMessage);
     }
 
-    const postFillHandled = await handlePostFill(answerable);
-    if (postFillHandled) {
+    const companyName = extractCompanyName();
+    const postFillOutcome = await handlePostFill(answerable, {
+      onBeforeAction: async (actionState = {}) => {
+        await sendTelegramBridgeMessage("TELEGRAM_PAGE_COMPLETE", {
+          pageNumber: completedPageNumber,
+          filled: reportFilled,
+          skipped: reportSkipped,
+          autoAdvancing: Boolean(actionState.autoAdvancing),
+          companyName,
+          isLastPage: Boolean(actionState.isLastPage)
+        });
+      }
+    });
+
+    const estimatedTotalPages = Math.max(
+      completedPageNumber,
+      postFillOutcome?.autoAdvanced ? completedPageNumber + 1 : completedPageNumber
+    );
+
+    await sendTelegramBridgeMessage("TELEGRAM_FILL_COMPLETE", {
+      filled: reportFilled,
+      skipped: reportSkipped,
+      aiCount: aiFilled,
+      resumeUploaded: fileUploadedCount > 0,
+      pageTitle: document.title,
+      pageNumber: completedPageNumber,
+      totalPages: estimatedTotalPages,
+      autoAdvanced: Boolean(postFillOutcome?.autoAdvanced),
+      companyName,
+      isLastPage: Boolean(postFillOutcome?.isLastPage)
+    });
+
+    if (postFillOutcome?.handled) {
       return;
     }
 
@@ -2341,5 +2715,7 @@ Just the question, nothing else.`;
     }
   };
 }
+
+
 
 

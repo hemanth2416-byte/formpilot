@@ -164,6 +164,43 @@ function normalizeOptionText(value) {
   return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
+const COUNTRY_ALIASES = {
+  usa: "United States of America",
+  us: "United States of America",
+  "united states": "United States of America",
+  "u.s.": "United States of America",
+  "u.s.a.": "United States of America",
+  uk: "United Kingdom",
+  uae: "United Arab Emirates",
+  india: "India"
+};
+
+const STATE_ALIASES = {
+  ca: "California",
+  california: "California",
+  ny: "New York",
+  tx: "Texas",
+  wa: "Washington",
+  fl: "Florida"
+};
+
+function resolveAlias(value, options = []) {
+  const lower = normalizeOptionText(value);
+  if (!lower) return null;
+  const alias = COUNTRY_ALIASES[lower] || STATE_ALIASES[lower];
+  if (!alias) return null;
+  const normalizedAlias = normalizeOptionText(alias);
+  return options.find((opt) => {
+    const optText = normalizeOptionText(opt?.text || opt?.textContent || "");
+    const optValue = normalizeOptionText(opt?.value || "");
+    return (
+      optText.includes(normalizedAlias) ||
+      normalizedAlias.includes(optText) ||
+      optValue === normalizedAlias
+    );
+  }) || null;
+}
+
 function isPlaceholderOption(option) {
   const text = String(option?.text || option?.textContent || "").trim().toLowerCase();
   const value = String(option?.value || "").trim().toLowerCase();
@@ -193,6 +230,9 @@ function findMatchingOption(options, value) {
     normalizeOptionText(o.value) === normalizedValue ||
     normalizeOptionText(o.text) === normalizedValue
   );
+  if (match) return match;
+
+  match = resolveAlias(value, options);
   if (match) return match;
 
   match = options.find((o) => normalizeOptionText(o.text).startsWith(normalizedValue));
@@ -1089,9 +1129,39 @@ export async function runFill(profile, settings = {}, rules = []) {
   const groups = scanGroups(document);
   let ruleResolvedCount = 0;
 
+  const fieldLabel = (field = {}) => String(
+    field.labelText ||
+    field.label ||
+    field.placeholder ||
+    field.ariaLabel ||
+    field.name ||
+    field.id ||
+    field.fieldId ||
+    "Field"
+  ).trim();
+
+  const reportValue = (value) => {
+    if (Array.isArray(value)) {
+      return value.map((item) => String(item)).filter(Boolean).join(", ");
+    }
+    if (value === null || value === undefined) return "";
+    return String(value);
+  };
+
   const pushSkipped = (field, reason, key = null) => {
-    const item = { fieldId: field.fieldId, reason };
+    const item = {
+      fieldId: field.fieldId,
+      reason,
+      label: fieldLabel(field),
+      type: String(field?.type || field?.tag || "").toLowerCase()
+    };
     if (key) item.key = key;
+    if (Array.isArray(field?.options) && field.options.length > 0) {
+      item.options = field.options
+        .slice(0, 10)
+        .map((opt) => String(opt).trim())
+        .filter(Boolean);
+    }
     results.skipped.push(item);
   };
 
@@ -1104,7 +1174,9 @@ export async function runFill(profile, settings = {}, rules = []) {
     results.filled.push({
       fieldId: "file:resume:hidden",
       key: "resumeFile",
-      tier: "file"
+      tier: "file",
+      label: "Resume",
+      value: "Uploaded"
     });
   }
 
@@ -1122,7 +1194,13 @@ export async function runFill(profile, settings = {}, rules = []) {
         if (uploaded) {
           field.el.setAttribute("data-formpilot-filled", "resumeFile");
           filledIds.add(field.fieldId);
-          results.filled.push({ fieldId: field.fieldId, key: "resumeFile", tier: "file" });
+          results.filled.push({
+            fieldId: field.fieldId,
+            key: "resumeFile",
+            tier: "file",
+            label: fieldLabel(field),
+            value: "Uploaded"
+          });
           results.fileUploadedCount += 1;
           continue;
         }
@@ -1173,7 +1251,13 @@ export async function runFill(profile, settings = {}, rules = []) {
 
       field.el.setAttribute("data-formpilot-filled", learned.profileKey);
       filledIds.add(field.fieldId);
-      results.filled.push({ fieldId: field.fieldId, key: learned.profileKey, tier: "learned" });
+      results.filled.push({
+        fieldId: field.fieldId,
+        key: learned.profileKey,
+        tier: "learned",
+        label: fieldLabel(field),
+        value: reportValue(learned.confirmedValue)
+      });
       results.profileFilledCount += 1;
       ruleResolvedCount += 1;
       highlightField(field.el, 1.0);
@@ -1228,7 +1312,14 @@ export async function runFill(profile, settings = {}, rules = []) {
 
     field.el.setAttribute("data-formpilot-filled", key);
     filledIds.add(field.fieldId);
-    results.filled.push({ fieldId: field.fieldId, key, confidence, tier: "profile" });
+    results.filled.push({
+      fieldId: field.fieldId,
+      key,
+      confidence,
+      tier: "profile",
+      label: fieldLabel(field),
+      value: reportValue(value)
+    });
     results.profileFilledCount += 1;
     ruleResolvedCount += 1;
     highlightField(field.el, confidence);
@@ -1250,7 +1341,10 @@ export async function runFill(profile, settings = {}, rules = []) {
         results.skipped.push({
           fieldId: `radio:${group.name}`,
           key: match.key,
-          reason: "no matching option"
+          reason: "no matching option",
+          label: String(group.question || match.key || "Radio group").trim(),
+          type: "radio-group",
+          options: Array.isArray(group.options) ? group.options.slice(0, 10) : []
         });
         continue;
       }
@@ -1262,7 +1356,9 @@ export async function runFill(profile, settings = {}, rules = []) {
         fieldId: `radio:${group.name}`,
         key: match.key,
         confidence: match.confidence,
-        tier: "group"
+        tier: "group",
+        label: String(group.question || match.key || "Radio group").trim(),
+        value: reportValue(value)
       });
       results.profileFilledCount += 1;
       continue;
@@ -1279,14 +1375,19 @@ export async function runFill(profile, settings = {}, rules = []) {
         fieldId: `checkbox:${group.name}`,
         key: match.key,
         confidence: match.confidence,
-        tier: "group"
+        tier: "group",
+        label: String(group.question || match.key || "Checkbox group").trim(),
+        value: reportValue(value)
       });
       results.profileFilledCount += 1;
     } else {
       results.skipped.push({
         fieldId: `checkbox:${group.name}`,
         key: match.key,
-        reason: "no matching option"
+        reason: "no matching option",
+        label: String(group.question || match.key || "Checkbox group").trim(),
+        type: "checkbox-group",
+        options: Array.isArray(group.options) ? group.options.slice(0, 10) : []
       });
     }
   }
@@ -1333,7 +1434,14 @@ export async function runFill(profile, settings = {}, rules = []) {
 
         field.el.setAttribute("data-formpilot-filled", `ai:${slug}`);
         filledIds.add(field.fieldId);
-        results.filled.push({ fieldId: field.fieldId, key: `ai:${slug}`, confidence: 0.75, tier });
+        results.filled.push({
+          fieldId: field.fieldId,
+          key: `ai:${slug}`,
+          confidence: 0.75,
+          tier,
+          label: fieldLabel(field),
+          value: reportValue(safeAIValue)
+        });
         results.aiFilledCount += 1;
         aiResolvedCount += 1;
 
@@ -1411,7 +1519,9 @@ export async function runFill(profile, settings = {}, rules = []) {
           fieldId: `radio-ai:${group.name}`,
           key: `ai:${group.question.slice(0, 20)}`,
           confidence: 0.75,
-          tier: "ai"
+          tier: "ai",
+          label: String(group.question || "Radio group").trim(),
+          value: reportValue(safeAnswer)
         });
         results.aiFilledCount += 1;
         aiResolvedCount += 1;
