@@ -34,7 +34,7 @@
     }
   },
 
-  "permissions": ["storage", "activeTab", "webNavigation", "identity", "notifications"],
+  "permissions": ["storage", "activeTab", "webNavigation", "identity", "notifications", "alarms"],
 
   "oauth2": {
     "client_id": "PLACEHOLDER_CLIENT_ID.apps.googleusercontent.com",

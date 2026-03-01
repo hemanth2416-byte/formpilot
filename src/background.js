@@ -21,6 +21,9 @@ const STATE_KEY = "formpilot_state_v3";
 const ONBOARDING_DONE_KEY = "fp_onboarding_done";
 const TELEGRAM_KEY = "fp_telegram";
 const TELEGRAM_PENDING_URL_KEY = "fp_pending_url";
+const TELEGRAM_KEEPALIVE_ALARM = "fpKeepAlive";
+const TELEGRAM_KEEPALIVE_MINUTES = 0.4;
+const TELEGRAM_INIT_HOOK = "initTelegramSocketOnStartup";
 const LEGACY_KEYS = [
   "profile",
   "profiles",
@@ -197,11 +200,30 @@ function socketSend(payload) {
   }
 }
 
-setInterval(() => {
-  if (fpWs?.readyState === WebSocket.OPEN) {
-    fpWs.send(JSON.stringify({ type: "PING" }));
+function ensureTelegramKeepAliveAlarm() {
+  if (!chrome?.alarms?.create) {
+    console.log("[TG] chrome.alarms unavailable");
+    return;
   }
-}, 30000);
+  chrome.alarms.create(TELEGRAM_KEEPALIVE_ALARM, {
+    periodInMinutes: TELEGRAM_KEEPALIVE_MINUTES
+  });
+}
+
+if (chrome?.alarms?.onAlarm?.addListener) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm?.name !== TELEGRAM_KEEPALIVE_ALARM) return;
+    if (fpWs?.readyState === 1) {
+      fpWs.send(JSON.stringify({ type: "PING" }));
+      console.log("[TG] Ping sent");
+      return;
+    }
+    console.log("[TG] WS not open, reconnecting...");
+    connectToServer().catch((err) => {
+      console.warn("[TG] alarm reconnect failed:", err?.message || err);
+    });
+  });
+}
 
 async function syncProfileToTelegram() {
   if (!isSocketOpen()) return;
@@ -1870,13 +1892,17 @@ async function handleServerMessage(msg) {
 }
 
 async function connectToServer(force = false) {
+  console.log("[TG] connectToServer called");
   if (typeof WebSocket === "undefined") {
+    console.log("[TG] WebSocket unavailable");
     return { ok: false, error: "WebSocket unavailable" };
   }
 
   const config = await getTelegramConfig();
   const serverUrlRaw = String(config.serverUrl || "").trim();
   const chatId = String(config.chatId || "").trim();
+  console.log("[TG] serverUrl:", serverUrlRaw);
+  console.log("[TG] chatId:", chatId);
   if (!serverUrlRaw || !chatId) {
     return { ok: false, reason: "not_configured" };
   }
@@ -1899,9 +1925,16 @@ async function connectToServer(force = false) {
   fpWs = new WebSocket(wsUrl);
 
   fpWs.onopen = async () => {
-    console.log("[FP TG] server connected");
+    console.log("[WS] Connected to server");
     fpPairError = null;
-    socketSend({ type: "RECONNECT", chatId: fpChatId });
+    const cfg = await getTelegramConfig();
+    const reconnectChatId = String(cfg.chatId || fpChatId || "").trim();
+    if (reconnectChatId) {
+      socketSend({ type: "RECONNECT", chatId: reconnectChatId });
+      console.log("[WS] Sent RECONNECT for chatId:", reconnectChatId);
+    } else {
+      console.log("[WS] No chatId found for RECONNECT");
+    }
     await setTelegramConfig({ paired: true, pairError: null });
     await syncProfileToTelegram();
 
@@ -2041,12 +2074,13 @@ async function initTelegramSocketOnStartup() {
   const serverUrlRaw = String(cfg.serverUrl || "").trim();
   const chatId = String(cfg.chatId || "").trim();
   if (!serverUrlRaw || !chatId) {
-    return { ok: false, reason: "not_configured" };
+    return { ok: false, reason: "not_configured", hook: TELEGRAM_INIT_HOOK };
   }
 
   fpChatId = chatId;
   fpServerUrl = normalizeSocketUrl(serverUrlRaw) || serverUrlRaw;
-  return await connectToServer();
+  const result = await connectToServer();
+  return { ...result, hook: TELEGRAM_INIT_HOOK };
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -2174,6 +2208,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   await migrateToV3();
   const state = await getState();
   await migrateEncryptedProfiles(state);
+  ensureTelegramKeepAliveAlarm();
   await initTelegramSocketOnStartup().catch(() => {});
   if (details.reason === "install") {
     chrome.tabs.create({ url: chrome.runtime.getURL("onboarding/onboarding.html") });
@@ -2184,6 +2219,7 @@ chrome.runtime.onStartup.addListener(async () => {
   await migrateToV3();
   const state = await getState();
   await migrateEncryptedProfiles(state);
+  ensureTelegramKeepAliveAlarm();
   await initTelegramSocketOnStartup().catch(() => {});
 });
 
@@ -2208,5 +2244,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 // Best-effort reconnect for already paired Telegram sessions when the
 // service worker wakes outside onStartup/onInstalled hooks.
-initTelegramSocketOnStartup().catch(() => {});
+// Always init on service worker startup
+(async function init() {
+  console.log("[BG] Service worker started - initTelegramSocketOnStartup");
+  ensureTelegramKeepAliveAlarm();
+  await initTelegramSocketOnStartup();
+})().catch((err) => {
+  console.warn("[BG] init failed:", err?.message || err);
+});
 
