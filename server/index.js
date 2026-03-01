@@ -60,6 +60,8 @@ const pairingCodes = new Map();
 const chatToUser = new Map();
 // chatId -> { field }
 const pendingQuestions = new Map();
+// chatId -> timestamp
+const searchCooldowns = new Map();
 
 function generateCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -369,6 +371,580 @@ letter that:
     skills,
     recentWork
   );
+}
+
+async function detectJobSearchIntent(text) {
+  const lower = String(text || "").toLowerCase().trim();
+  const jobTriggers = [
+    /find\s+.*(job|role|position|opening|work)/i,
+    /search\s+.*(job|role|position)/i,
+    /look\s+for\s+.*(job|role)/i,
+    /jobs?\s+in\s+/i,
+    /jobs?\s+at\s+/i,
+    /hiring\s+for/i,
+    /apply\s+to\s+.*(job|role|company)/i,
+    /show\s+me\s+jobs/i,
+    /get\s+me\s+jobs/i,
+    /job\s+search/i
+  ];
+
+  const isJobSearch = jobTriggers.some((r) => r.test(lower));
+  if (!isJobSearch) return null;
+  return parseJobQuery(text);
+}
+
+async function parseJobQuery(text) {
+  if (ANTHROPIC_KEY) {
+    const systemPrompt =
+      "Extract job search parameters from user text. Return JSON only.";
+
+    const userMessage = `
+Extract from: "${text}"
+
+Return JSON:
+{
+  "title": "job title or role",
+  "location": "city or remote",
+  "minSalary": 130000,
+  "remote": true or false,
+  "skills": ["python", "react"],
+  "company": "specific company or null",
+  "experience": "senior/mid/junior or null"
+}
+
+Examples:
+"Python jobs SF 130k" →
+{
+  "title": "Python developer",
+  "location": "San Francisco",
+  "minSalary": 130000,
+  "remote": false,
+  "skills": ["python"],
+  "company": null,
+  "experience": null
+}
+
+"Remote React senior engineer 150k+" →
+{
+  "title": "React senior engineer",
+  "location": "remote",
+  "minSalary": 150000,
+  "remote": true,
+  "skills": ["react"],
+  "company": null,
+  "experience": "senior"
+}
+    `.trim();
+
+    const response = await callClaude(systemPrompt, userMessage, 300);
+    if (response) {
+      try {
+        const clean = String(response)
+          .replace(/```json\n?/gi, "")
+          .replace(/```\n?/g, "")
+          .trim();
+        return JSON.parse(clean);
+      } catch (e) {
+        console.error("[JobSearch] Parse error:", e.message);
+      }
+    }
+  }
+
+  return parseJobQueryFallback(text);
+}
+
+function parseJobQueryFallback(text) {
+  const raw = String(text || "");
+  const lower = raw.toLowerCase();
+
+  const salaryMatch = raw.match(/\$?(\d{2,6})\s*k?\+?/i);
+  const minSalary = salaryMatch
+    ? parseInt(salaryMatch[1], 10) * (salaryMatch[1].length <= 3 ? 1000 : 1)
+    : null;
+
+  const locationMatch = raw.match(/\bin\s+([A-Za-z\s,]+?)(?:\s+\$|\s+\d|\s+remote|$)/i);
+  const location = String(locationMatch?.[1] || "").trim();
+
+  const remote = /remote/i.test(raw);
+
+  const experience =
+    /senior|sr\.|lead/i.test(raw)
+      ? "senior"
+      : /junior|jr\.|entry/i.test(raw)
+        ? "junior"
+        : /mid|middle/i.test(raw)
+          ? "mid"
+          : null;
+
+  const cleanedTitle = lower
+    .replace(/\$[\d,k+]+/gi, " ")
+    .replace(/\b\d{2,6}k?\+?\b/gi, " ")
+    .replace(/\bin\s+[a-z\s,]+$/i, " ")
+    .replace(/\b(remote|senior|junior|mid|jobs?|roles?|positions?|find|search|look|for|me|show)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return {
+    title: cleanedTitle || "Software Engineer",
+    location: remote ? "remote" : location,
+    minSalary,
+    remote,
+    skills: [],
+    company: null,
+    experience
+  };
+}
+
+async function searchJobs(query) {
+  console.log("[JobSearch] Query:", JSON.stringify(query));
+
+  let jobs = [];
+
+  try {
+    const linkedinJobs = await searchLinkedIn(query);
+    jobs.push(...linkedinJobs);
+  } catch (e) {
+    console.error("[LinkedIn] Error:", e.message);
+  }
+
+  if (jobs.length < 5) {
+    try {
+      const indeedJobs = await searchIndeed(query);
+      jobs.push(...indeedJobs);
+    } catch (e) {
+      console.error("[Indeed] Error:", e.message);
+    }
+  }
+
+  if (jobs.length < 3) {
+    try {
+      const googleJobs = await searchGoogleJobs(query);
+      jobs.push(...googleJobs);
+    } catch (e) {
+      console.error("[Google] Error:", e.message);
+    }
+  }
+
+  const seen = new Set();
+  jobs = jobs.filter((job) => {
+    const key = `${String(job?.title || "")}-${String(job?.company || "")}`.toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+
+  jobs = await scoreAndRankJobs(jobs, query);
+  return jobs.slice(0, 10);
+}
+
+async function searchLinkedIn(query) {
+  const {
+    title = "",
+    location = "",
+    remote = false,
+    experience = null
+  } = query || {};
+
+  const params = new URLSearchParams({
+    keywords: title,
+    location: remote ? "Remote" : (location || ""),
+    f_TPR: "r86400"
+  });
+  if (remote) {
+    params.set("f_WT", "2");
+  }
+  if (experience === "senior") {
+    params.set("f_E", "4,5");
+  } else if (experience === "junior") {
+    params.set("f_E", "1,2");
+  }
+
+  const url = `https://www.linkedin.com/jobs/search/?${params.toString()}`;
+
+  try {
+    const response = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        Accept: "text/html",
+        "Accept-Language": "en-US,en;q=0.9"
+      },
+      signal: AbortSignal.timeout(8000)
+    });
+
+    if (!response.ok) return [];
+    const html = await response.text();
+    return parseLinkedInJobs(html, url);
+  } catch (e) {
+    console.error("[LinkedIn] Fetch:", e.message);
+    return [];
+  }
+}
+
+function parseLinkedInJobs(html, sourceUrl) {
+  const jobs = [];
+  const cardRe = /<(?:div|article)[^>]+class="[^"]*base-card[^"]*"[\s\S]*?<\/(?:div|article)>/g;
+  const titleRe = /class="base-search-card__title"[^>]*>\s*([^<]+)/i;
+  const companyRe = /class="base-search-card__subtitle"[^>]*>[\s\S]*?<[^>]+>\s*([^<]+)/i;
+  const locationRe = /class="job-search-card__location"[^>]*>\s*([^<]+)/i;
+  const urlRe = /href="(https:\/\/www\.linkedin\.com\/jobs\/view\/[^"]+)"/i;
+
+  let match;
+  while ((match = cardRe.exec(String(html || ""))) !== null) {
+    const card = match[0];
+    const titleMatch = titleRe.exec(card);
+    const companyMatch = companyRe.exec(card);
+    const locationMatch = locationRe.exec(card);
+    const urlMatch = urlRe.exec(card);
+
+    if (titleMatch?.[1]) {
+      jobs.push({
+        title: String(titleMatch[1]).trim(),
+        company: String(companyMatch?.[1] || "Unknown").trim(),
+        location: String(locationMatch?.[1] || "").trim(),
+        url: urlMatch?.[1] || sourceUrl,
+        source: "LinkedIn",
+        salary: null,
+        matchScore: 0
+      });
+    }
+  }
+
+  return jobs.slice(0, 10);
+}
+
+async function searchIndeed(query) {
+  const {
+    title = "",
+    location = "",
+    remote = false,
+    minSalary = null
+  } = query || {};
+
+  const params = new URLSearchParams({
+    q: title,
+    l: remote ? "Remote" : (location || ""),
+    fromage: "3",
+    sort: "date"
+  });
+
+  if (minSalary) {
+    params.set("q", `${title} $${Math.floor(minSalary / 1000)}k`);
+  }
+
+  const url = `https://www.indeed.com/jobs?${params.toString()}`;
+
+  try {
+    const response = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X)",
+        Accept: "text/html",
+        "Accept-Language": "en-US"
+      },
+      signal: AbortSignal.timeout(8000)
+    });
+
+    if (!response.ok) return [];
+    const html = await response.text();
+    return parseIndeedJobs(html);
+  } catch (e) {
+    console.error("[Indeed] Fetch:", e.message);
+    return [];
+  }
+}
+
+function parseIndeedJobs(html) {
+  const jobs = [];
+  const jsonMatch = String(html || "").match(
+    /window\.mosaic\.providerData\["mosaic-provider-jobcards"\]\s*=\s*(\{[\s\S]+?\});\s*\n/
+  );
+
+  if (jsonMatch?.[1]) {
+    try {
+      const data = JSON.parse(jsonMatch[1]);
+      const results = data?.metaData?.mosaicProviderJobCardsModel?.results || [];
+      results.forEach((job) => {
+        if (job?.title) {
+          jobs.push({
+            title: job.title,
+            company: job.company || "",
+            location: job.formattedLocation || "",
+            url: `https://www.indeed.com/viewjob?jk=${job.jobkey}`,
+            source: "Indeed",
+            salary: job.salarySnippet?.text || null,
+            matchScore: 0
+          });
+        }
+      });
+    } catch (e) {
+      console.error("[Indeed] JSON parse:", e.message);
+    }
+  }
+
+  return jobs.slice(0, 10);
+}
+
+async function searchGoogleJobs(query) {
+  const {
+    title = "",
+    location = "",
+    remote = false
+  } = query || {};
+
+  const searchQuery =
+    `${title} jobs ${remote ? "remote" : location} ` +
+    "site:greenhouse.io OR site:lever.co OR site:myworkdayjobs.com";
+
+  const url =
+    `https://www.google.com/search?q=${encodeURIComponent(searchQuery)}&num=10`;
+
+  try {
+    const response = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64)",
+        Accept: "text/html"
+      },
+      signal: AbortSignal.timeout(8000)
+    });
+
+    if (!response.ok) return [];
+    const html = await response.text();
+    return parseGoogleResults(html);
+  } catch (e) {
+    console.error("[Google] Fetch:", e.message);
+    return [];
+  }
+}
+
+function parseGoogleResults(html) {
+  const jobs = [];
+  const resultRe = /<a[^>]+href="([^"]+)"[^>]*>[\s\S]*?<h3[^>]*>([\s\S]*?)<\/h3>/g;
+
+  let match;
+  while ((match = resultRe.exec(String(html || ""))) !== null) {
+    const rawUrl = String(match[1] || "");
+    const title = String(match[2] || "")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&amp;/g, "&")
+      .trim();
+
+    const parsedUrlMatch = rawUrl.match(/\/url\?q=([^&]+)/);
+    const decodedUrl = parsedUrlMatch?.[1]
+      ? decodeURIComponent(parsedUrlMatch[1])
+      : rawUrl;
+
+    const url = decodedUrl.startsWith("http")
+      ? decodedUrl
+      : `https://google.com${decodedUrl}`;
+
+    if (
+      url.includes("greenhouse.io") ||
+      url.includes("lever.co") ||
+      url.includes("myworkdayjobs") ||
+      url.includes("ashbyhq") ||
+      url.includes("jobs.") ||
+      url.includes("/careers/")
+    ) {
+      const companyMatch =
+        url.match(/\/\/(?:jobs\.|boards\.)?(?:lever\.co|greenhouse\.io)\/([^\/?#]+)/i) ||
+        url.match(/([a-z0-9-]+)\.myworkdayjobs\.com/i);
+
+      jobs.push({
+        title: title.replace(/\s*[-|]\s*.+$/, "").trim(),
+        company: companyMatch?.[1]
+          ? companyMatch[1]
+            .replace(/-/g, " ")
+            .replace(/\b\w/g, (c) => c.toUpperCase())
+          : "",
+        location: "",
+        url,
+        source: "Google",
+        salary: null,
+        matchScore: 0
+      });
+    }
+  }
+
+  return jobs.slice(0, 8);
+}
+
+async function scoreAndRankJobs(jobs, query, profile) {
+  void profile;
+  if (!jobs?.length) return [];
+
+  const scored = jobs.map((job) => {
+    let score = 50;
+
+    const titleLower = String(job.title || "").toLowerCase();
+    const queryTitle = String(query?.title || "").toLowerCase();
+    const queryWords = queryTitle.split(/\s+/).filter((w) => w.length > 2);
+
+    queryWords.forEach((word) => {
+      if (titleLower.includes(word)) {
+        score += 10;
+      }
+    });
+
+    if (query?.remote && /remote/i.test(String(job.location || ""))) {
+      score += 15;
+    }
+    if (
+      query?.location &&
+      String(job.location || "").toLowerCase().includes(String(query.location).toLowerCase())
+    ) {
+      score += 10;
+    }
+
+    if (job.salary && query?.minSalary) {
+      const salaryMatch = String(job.salary).match(/\$?([\d,]+)\s*k?/i);
+      if (salaryMatch) {
+        const amt = parseInt(salaryMatch[1].replace(/,/g, ""), 10) *
+          (salaryMatch[1].length <= 3 ? 1000 : 1);
+        if (amt >= query.minSalary) {
+          score += 15;
+        }
+      }
+    }
+
+    if (query?.experience && titleLower.includes(String(query.experience).toLowerCase())) {
+      score += 10;
+    }
+
+    if (query?.skills?.length > 0) {
+      query.skills.forEach((skill) => {
+        if (titleLower.includes(String(skill).toLowerCase())) {
+          score += 8;
+        }
+      });
+    }
+
+    if (job.source === "LinkedIn") {
+      score += 5;
+    }
+
+    return {
+      ...job,
+      matchScore: Math.min(99, score)
+    };
+  });
+
+  return scored.sort((a, b) => b.matchScore - a.matchScore);
+}
+
+function formatJobResults(jobs, query) {
+  if (!jobs?.length) {
+    return (
+      `No jobs found for "${query?.title || "this search"}" in ${query?.location || "any location"}.\n\n` +
+      "Try:\n" +
+      "• Different job title\n" +
+      "• Broader location\n" +
+      "• Remove salary filter"
+    );
+  }
+
+  const queryDesc = [
+    query?.title,
+    query?.location || (query?.remote ? "Remote" : ""),
+    query?.minSalary ? `$${Math.floor(query.minSalary / 1000)}k+` : ""
+  ].filter(Boolean).join(" • ");
+
+  let msg = `🔍 ${jobs.length} jobs found:\n${queryDesc}\n\n`;
+
+  jobs.slice(0, 8).forEach((job, i) => {
+    const stars = job.matchScore >= 90 ? "⭐⭐" : job.matchScore >= 75 ? "⭐" : "";
+    msg += `${i + 1}. ${stars} ${job.company} — ${job.title}\n`;
+
+    if (job.salary) {
+      msg += `   💰 ${job.salary}\n`;
+    }
+    if (job.location) {
+      msg += `   📍 ${job.location}\n`;
+    }
+    msg += `   ${job.source}\n\n`;
+  });
+
+  msg +=
+    "Reply with numbers to apply:\n" +
+    "\"1\" — apply to first job\n" +
+    "\"1 3 5\" — apply to multiple\n" +
+    "\"ALL\" — apply to all\n" +
+    "\"more\" — see more results";
+
+  return msg;
+}
+
+function checkSearchCooldown(chatId) {
+  const last = searchCooldowns.get(chatId) || 0;
+  const now = Date.now();
+  const cooldown = 30 * 1000;
+
+  if (now - last < cooldown) {
+    const remaining = Math.ceil((cooldown - (now - last)) / 1000);
+    return {
+      allowed: false,
+      remaining
+    };
+  }
+
+  searchCooldowns.set(chatId, now);
+  return { allowed: true };
+}
+
+async function applyToNextJob(chatId, session) {
+  const queue = Array.isArray(session?.applyQueue) ? session.applyQueue : [];
+  const index = Number(session?.applyQueueIndex || 0);
+
+  if (index >= queue.length) {
+    await bot.sendMessage(
+      chatId,
+      `✅ Applied to all ${queue.length} jobs!\n\n` +
+      "Check your email for confirmations.\n" +
+      "Type \"status\" to see application tracker."
+    );
+    const updated = sessions.get(chatId) || session || {};
+    updated.applyQueue = [];
+    updated.applyQueueIndex = 0;
+    updated.applyQueuePaused = false;
+    sessions.set(chatId, updated);
+    return;
+  }
+
+  const job = queue[index];
+  const ws = sessions.get(chatId)?.ws;
+
+  if (!isWsOpen(ws)) {
+    await bot.sendMessage(
+      chatId,
+      "⚠️ Desktop disconnected.\n" +
+      "Open Chrome with FormPilot\n" +
+      "then type \"continue\" to resume."
+    );
+    const paused = sessions.get(chatId) || session || {};
+    paused.applyQueuePaused = true;
+    sessions.set(chatId, paused);
+    return;
+  }
+
+  await bot.sendMessage(
+    chatId,
+    `📋 Applying to job ${index + 1}/${queue.length}:\n` +
+    `${job.company} — ${job.title}\n` +
+    `${job.url}`
+  );
+
+  sendWs(ws, {
+    type: "OPEN_AND_FILL",
+    url: job.url,
+    mode: "smart",
+    jobContext: {
+      company: job.company,
+      title: job.title,
+      source: job.source
+    }
+  });
+
+  const updated = sessions.get(chatId) || session || {};
+  updated.applyQueueIndex = index + 1;
+  sessions.set(chatId, updated);
 }
 
 function templateQuestion(field, companyName) {
@@ -1292,6 +1868,14 @@ wss.on("connection", (ws) => {
             autoAdvancing: Boolean(msg.autoAdvancing || msg.autoAdvanced),
             isLastPage: Boolean(msg.isLastPage)
           });
+          const sess = sessions.get(sessionChatId) || {};
+          if (
+            sess.applyQueue?.length > 0 &&
+            (sess.applyQueueIndex || 0) < sess.applyQueue.length
+          ) {
+            await new Promise((r) => setTimeout(r, 3000));
+            await applyToNextJob(sessionChatId, sess);
+          }
           break;
         }
 
@@ -1383,6 +1967,47 @@ bot.onText(/\/status/, async (msg) => {
   await bot.sendMessage(chatId, text);
 });
 
+bot.onText(/\/search(.*)/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const query = String(msg.text || "")
+    .replace("/search", "")
+    .trim();
+
+  if (!query) {
+    await bot.sendMessage(
+      chatId,
+      "Search for jobs:\n\n" +
+      "/search Python engineer SF 130k\n" +
+      "/search Remote React senior\n" +
+      "/search Data scientist NYC\n\n" +
+      "Or just type naturally:\n" +
+      "\"Find me ML jobs in Seattle\""
+    );
+    return;
+  }
+
+  const cooldown = checkSearchCooldown(chatId);
+  if (!cooldown.allowed) {
+    await bot.sendMessage(
+      chatId,
+      `Please wait ${cooldown.remaining}s before searching again.`
+    );
+    return;
+  }
+
+  const jobQuery = await parseJobQuery(query);
+  await bot.sendMessage(chatId, `🔍 Searching: ${query}...`);
+
+  const jobs = await searchJobs(jobQuery);
+  const session = sessions.get(chatId) || {};
+  session.jobSearchResults = jobs;
+  session.jobSearchQuery = jobQuery;
+  session.awaitingJobSelection = true;
+  sessions.set(chatId, session);
+
+  await bot.sendMessage(chatId, formatJobResults(jobs, jobQuery));
+});
+
 bot.onText(/\/help/, async (msg) => {
   const chatId = String(msg.chat.id);
   await bot.sendMessage(
@@ -1392,6 +2017,10 @@ bot.onText(/\/help/, async (msg) => {
     "/status - Check connection\n" +
     "/profile - Your profile\n" +
     "/start - Get pairing code\n\n" +
+    "Job Search:\n" +
+    "/search [query] - find jobs\n" +
+    "\"find python jobs SF\" - natural\n" +
+    "Reply 1,2,3 or ALL to apply\n\n" +
     "Just type naturally:\n" +
     "\"fill\" - fill the form\n" +
     "\"linkedin is [url]\" - save field\n" +
@@ -1424,6 +2053,82 @@ bot.on("message", async (msg) => {
 
   let session = sessions.get(chatId) || {};
   const trimmed = text.trim();
+
+  if (/^continue$/i.test(trimmed)) {
+    const sess = sessions.get(chatId) || {};
+    if (sess.applyQueuePaused && sess.applyQueue?.length > 0) {
+      sess.applyQueuePaused = false;
+      sessions.set(chatId, sess);
+      await applyToNextJob(chatId, sess);
+    }
+    return;
+  }
+
+  if (session.awaitingJobSelection) {
+    const lowered = trimmed.toLowerCase();
+
+    if (lowered === "more") {
+      const allJobs = session.jobSearchResults || [];
+      if (allJobs.length <= 8) {
+        await bot.sendMessage(chatId, "No more results. Try a different search.");
+      } else {
+        const more = allJobs.slice(8, 13);
+        let msgText = "More results:\n\n";
+        more.forEach((job, i) => {
+          msgText +=
+            `${i + 9}. ${job.company} — ${job.title}\n` +
+            `   ${job.location || ""}\n\n`;
+        });
+        await bot.sendMessage(chatId, msgText);
+      }
+      return;
+    }
+
+    let selectedIndices = [];
+    if (lowered === "all") {
+      const max = Math.min(5, (session.jobSearchResults?.length || 0));
+      selectedIndices = Array.from({ length: max }, (_, i) => i);
+    } else {
+      const nums = lowered
+        .split(/[\s,]+/)
+        .map((n) => parseInt(n, 10))
+        .filter((n) => !isNaN(n) && n > 0);
+      selectedIndices = nums.map((n) => n - 1);
+    }
+
+    if (selectedIndices.length > 5) {
+      await bot.sendMessage(chatId, "Maximum 5 jobs per batch.\nSelecting first 5.");
+      selectedIndices = selectedIndices.slice(0, 5);
+    }
+
+    if (selectedIndices.length > 0) {
+      const jobs = session.jobSearchResults || [];
+      const selected = selectedIndices
+        .filter((i) => i < jobs.length)
+        .map((i) => jobs[i]);
+
+      if (selected.length === 0) {
+        await bot.sendMessage(chatId, "Invalid selection. Reply with job numbers.");
+        return;
+      }
+
+      session.awaitingJobSelection = false;
+      session.applyQueue = selected;
+      session.applyQueueIndex = 0;
+      session.applyQueuePaused = false;
+      sessions.set(chatId, session);
+
+      await bot.sendMessage(
+        chatId,
+        `✅ Applying to ${selected.length} job${selected.length > 1 ? "s" : ""}:\n` +
+        selected.map((j, i) => `${i + 1}. ${j.company} — ${j.title}`).join("\n") +
+        "\n\nStarting now..."
+      );
+
+      await applyToNextJob(chatId, session);
+      return;
+    }
+  }
 
   const workMatch = text.match(/^work:\s*(.+),\s*(.+),\s*(\d{4}),\s*(\d{4})/i);
   if (workMatch) {
@@ -1711,6 +2416,36 @@ bot.on("message", async (msg) => {
         chatId, allFilledFields,
         companyName, session);
     }
+    return;
+  }
+
+  const jobQuery = await detectJobSearchIntent(text);
+  if (jobQuery) {
+    const cooldown = checkSearchCooldown(chatId);
+    if (!cooldown.allowed) {
+      await bot.sendMessage(
+        chatId,
+        `Please wait ${cooldown.remaining}s before searching again.`
+      );
+      return;
+    }
+
+    const sessionForSearch = sessions.get(chatId) || {};
+    await bot.sendMessage(
+      chatId,
+      `🔍 Searching for ${jobQuery.title || "matching"} jobs` +
+      `${jobQuery.location ? ` in ${jobQuery.location}` : ""}...`
+    );
+
+    const jobs = await searchJobs(jobQuery);
+
+    sessionForSearch.jobSearchResults = jobs;
+    sessionForSearch.jobSearchQuery = jobQuery;
+    sessionForSearch.awaitingJobSelection = true;
+    sessions.set(chatId, sessionForSearch);
+
+    const message = formatJobResults(jobs, jobQuery);
+    await bot.sendMessage(chatId, message);
     return;
   }
 
