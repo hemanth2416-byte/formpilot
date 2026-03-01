@@ -2200,6 +2200,24 @@ async function handleServerMessage(msg) {
       break;
     }
 
+    case "FILL_COVER_LETTER": {
+      const coverLetter = String(msg.coverLetter || msg?.payload?.coverLetter || "").trim();
+      if (!coverLetter) break;
+
+      chrome.tabs.query({
+        active: true,
+        currentWindow: true
+      }, (tabs) => {
+        const tabId = tabs?.[0]?.id;
+        if (!tabId) return;
+        chrome.tabs.sendMessage(tabId, {
+          type: "FILL_COVER_LETTER",
+          coverLetter
+        }).catch?.(() => {});
+      });
+      break;
+    }
+
     case "PONG": {
       break;
     }
@@ -2395,6 +2413,21 @@ async function handleTelegramStatus(payload, sender) {
   return { ok: true };
 }
 
+async function handleGenerateCoverLetter(payload, sender) {
+  if (!sender?.tab) {
+    throw new Error("GENERATE_COVER_LETTER: unauthorized");
+  }
+  if (!isSocketOpen()) {
+    return { ok: false, reason: "socket_disconnected" };
+  }
+  fpTelegramTabId = sender.tab.id;
+  socketSend({
+    type: "GENERATE_COVER_LETTER",
+    payload: payload || {}
+  });
+  return { ok: true };
+}
+
 async function handleTelegramFillComplete(payload, sender) {
   if (!sender?.tab) {
     throw new Error("TELEGRAM_FILL_COMPLETE: unauthorized");
@@ -2573,6 +2606,7 @@ const BG_ACTION_HANDLERS = {
   [BG_ACTIONS.CONNECT_TELEGRAM]:    handleConnectTelegram,
   [BG_ACTIONS.PAIR_CODE]:           handlePairCode,
   [BG_ACTIONS.GET_TELEGRAM_STATUS]: handleGetTelegramStatus,
+  GENERATE_COVER_LETTER:            handleGenerateCoverLetter,
   [TELEGRAM_ACTIONS.STATUS]:        handleTelegramStatus,
   [TELEGRAM_ACTIONS.FORM_SNAPSHOT]: handleFormSnapshot,
   [TELEGRAM_ACTIONS.FORM_BLOCKED]:  handleFormBlocked,

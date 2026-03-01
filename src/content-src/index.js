@@ -171,6 +171,127 @@ function sendTelegramBridgeMessage(action, payload = {}) {
   }).catch(() => ({ ok: false }));
 }
 
+function detectCoverLetterField() {
+  const allFields = [
+    ...document.querySelectorAll("textarea, [contenteditable='true'], [role='textbox']")
+  ];
+
+  for (const el of allFields) {
+    const label = String(getElementLabel(el) || "").toLowerCase() || "";
+    const placeholder = String(el.placeholder || "").toLowerCase();
+    const ariaLabel = String(el.getAttribute("aria-label") || "").toLowerCase();
+    const id = String(el.id || "").toLowerCase();
+    const name = String(el.name || "").toLowerCase();
+    const mappedLabel = String(getFieldLabel(name || id || "") || "").toLowerCase();
+
+    const isCoverLetter = [
+      label,
+      placeholder,
+      ariaLabel,
+      id,
+      name,
+      mappedLabel
+    ].some((text) =>
+      /cover.?letter|covering.?letter|motivation.?letter|letter.?of.?motivation|why.?do.?you.?want|why.?are.?you.?interested|tell.?us.?about.?yourself|about.?yourself|additional.?information|personal.?statement/i
+        .test(String(text || ""))
+    );
+
+    if (isCoverLetter) {
+      const valueText = typeof el.value === "string" ? el.value : String(el.textContent || "");
+      return {
+        element: el,
+        label: getElementLabel(el) || getFieldLabel(name || id || "") || "Cover Letter",
+        isEmpty: !String(valueText || "").trim()
+      };
+    }
+  }
+  return null;
+}
+
+function extractJobDescription() {
+  const jdSelectors = [
+    "[data-automation-id*='jobPostingDescription']",
+    "[class*='job-description']",
+    "[class*='jobDescription']",
+    "[class*='job_description']",
+    "[id*='job-description']",
+    "[id*='jobDescription']",
+    ".job-details",
+    ".job-posting",
+    "[class*='posting-description']",
+    "[class*='description-content']",
+    "section[class*='description']",
+    "[data-testid*='description']",
+    ".job-overview",
+    "[class*='overview']"
+  ];
+
+  for (const selector of jdSelectors) {
+    const el = document.querySelector(selector);
+    if (!el) continue;
+    const text = String(el.innerText || "").trim();
+    if (text && text.length > 100) {
+      return text.substring(0, 3000);
+    }
+  }
+
+  const candidates = Array.from(document.querySelectorAll("div, section, article")).filter((el) => {
+    const text = String(el.innerText || "").trim();
+    return (
+      text.length > 200 &&
+      text.length < 5000 &&
+      /responsibilities|requirements|qualifications|what you'll do|about the role|job summary|we are looking/i.test(text)
+    );
+  });
+
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => (b.innerText?.length || 0) - (a.innerText?.length || 0));
+    return String(candidates[0].innerText || "").trim().substring(0, 3000);
+  }
+
+  return `Job: ${document.title}\nURL: ${window.location.href}`;
+}
+
+function queueCoverLetterGeneration() {
+  const coverLetterField = detectCoverLetterField();
+  if (!coverLetterField) return null;
+
+  if (coverLetterField.isEmpty) {
+    if (window.__fpCoverLetterPending) {
+      return { label: coverLetterField.label, value: "(generating...)" };
+    }
+
+    const jobDescription = extractJobDescription();
+    const companyName = extractCompanyName();
+
+    chrome.runtime.sendMessage({
+      type: "FP_BG",
+      action: "TELEGRAM_STATUS",
+      payload: {
+        message: `✍️ Writing cover letter for ${companyName || "this role"}...`
+      }
+    }).catch(() => ({ ok: false }));
+
+    chrome.runtime.sendMessage({
+      type: "FP_BG",
+      action: "GENERATE_COVER_LETTER",
+      payload: {
+        jobDescription,
+        companyName,
+        pageTitle: document.title,
+        url: window.location.href,
+        fieldLabel: coverLetterField.label
+      }
+    }).catch(() => ({ ok: false }));
+
+    window.__fpCoverLetterField = coverLetterField.element;
+    window.__fpCoverLetterPending = true;
+    return { label: coverLetterField.label, value: "(generating...)" };
+  }
+
+  return { label: coverLetterField.label, value: "(already filled)" };
+}
+
 function isWorkdayForm() {
   const hostname = String(window.location?.hostname || "").toLowerCase();
   return (
@@ -1014,6 +1135,14 @@ async function executeFillPlan(payload = {}) {
       }
     }
 
+    const coverLetterFill = queueCoverLetterGeneration();
+    if (coverLetterFill) {
+      filled.push({
+        label: String(coverLetterFill.label || "Cover Letter"),
+        value: String(coverLetterFill.value || "(generating...)")
+      });
+    }
+
     const pageNumber = Math.max(1, Number(fpCurrentPageNumber || 1));
     await sendTelegramBridgeMessage("TELEGRAM_FILL_COMPLETE", {
       filled,
@@ -1091,6 +1220,14 @@ async function fillWithAnswers(payload = {}) {
     }
   }
 
+  const coverLetterFill = queueCoverLetterGeneration();
+  if (coverLetterFill) {
+    filled.push({
+      label: String(coverLetterFill.label || "Cover Letter"),
+      value: String(coverLetterFill.value || "(generating...)")
+    });
+  }
+
   const pageNumber = Math.max(1, Number(fpCurrentPageNumber || 1));
   await sendTelegramBridgeMessage("TELEGRAM_FILL_COMPLETE", {
     filled,
@@ -1162,6 +1299,51 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   ) {
     botApi?.updateState?.(message.payload || message);
     return;
+  }
+
+  if (message.type === "FILL_COVER_LETTER") {
+    const coverLetter = String(message.coverLetter || "").trim();
+    const field =
+      window.__fpCoverLetterField ||
+      detectCoverLetterField()?.element ||
+      null;
+
+    if (!field || !coverLetter) {
+      sendResponse?.({ ok: false, reason: "field_or_content_missing" });
+      return true;
+    }
+
+    try {
+      field.focus?.();
+
+      if ("value" in field) {
+        field.value = coverLetter;
+      }
+      if (field.contentEditable === "true" || field.isContentEditable) {
+        field.textContent = coverLetter;
+      }
+
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+
+      if (field.contentEditable === "true" || field.isContentEditable) {
+        try {
+          field.dispatchEvent(new InputEvent("input", {
+            bubbles: true,
+            cancelable: true
+          }));
+        } catch {
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+
+      window.__fpCoverLetterField = null;
+      window.__fpCoverLetterPending = false;
+      sendResponse?.({ ok: true });
+    } catch (err) {
+      sendResponse?.({ ok: false, error: err?.message || String(err) });
+    }
+    return true;
   }
 
   if (message.type === "FORMPILOT_TELEGRAM_FILL_FIELD") {
@@ -3339,6 +3521,15 @@ Just the question, nothing else.`;
       }
     }
 
+    const coverLetterFill = queueCoverLetterGeneration();
+    if (coverLetterFill) {
+      reportFilled.push({
+        label: String(coverLetterFill.label || "Cover Letter"),
+        value: String(coverLetterFill.value || "(generating...)"),
+        key: "coverLetter"
+      });
+    }
+
     const seenAcross = new Set(
       fpAllFilledAcrossPages.map((item) =>
         `${String(item?.label || "").toLowerCase()}::${String(item?.value || "").toLowerCase()}`
@@ -3457,7 +3648,7 @@ Just the question, nothing else.`;
       agentState = AgentState.IDLE;
     }
 
-    if (result?.coverLetterField?.found) {
+    if (result?.coverLetterField?.found && !window.__fpCoverLetterPending) {
       addBotMessage("I found a cover letter field. Want me to write one for you?");
       setChips([
         { label: "Yes, write it", onClick: () => generateCoverLetter() },

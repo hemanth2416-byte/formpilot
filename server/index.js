@@ -275,6 +275,102 @@ async function callClaude(systemPrompt, userMessage, maxTokens = 1000) {
   }
 }
 
+function generateTemplateLetter(name, company, title, role, skills, recentWork) {
+  const co = company || "your company";
+  const pos = role || "this position";
+  const t = title || "a software professional";
+
+  return (
+    `I am excited to apply for ${pos} at ${co}. As ${t}, I have developed strong skills in ${skills || "software development"} and am eager to bring this expertise to your team.` +
+    "\n\n" +
+    `${recentWork ? `${recentWork}. ` : ""}` +
+    `Throughout my career I have consistently delivered high-quality work and collaborated effectively with cross-functional teams. I am particularly drawn to ${co} because of its reputation for innovation and impact.` +
+    "\n\n" +
+    "I would welcome the opportunity to discuss how my background aligns with your needs. Thank you for considering my application."
+  );
+}
+
+async function generateCoverLetter(jobDescription, companyName, profile, pageTitle) {
+  const profileObj = profile && typeof profile === "object" ? profile : {};
+  const name = [
+    profileObj.firstName,
+    profileObj.lastName
+  ].filter(Boolean).join(" ") || "the applicant";
+
+  const currentTitle = profileObj.currentTitle || profileObj.jobTitle || "";
+  const yearsExp = profileObj.yearsOfExperience || profileObj.yearsExperience || "";
+  const skills = Array.isArray(profileObj.skills)
+    ? profileObj.skills.join(", ")
+    : String(profileObj.skills || "");
+  const recentWork = Array.isArray(profileObj.workExperience) && profileObj.workExperience.length > 0
+    ? `Most recent role: ${profileObj.workExperience[0]?.title || "Role"} at ${profileObj.workExperience[0]?.company || "Company"}`
+    : "";
+  const education = Array.isArray(profileObj.education) && profileObj.education.length > 0
+    ? `Education: ${profileObj.education[0]?.degree || "Degree"} in ${profileObj.education[0]?.fieldOfStudy || "Field"} from ${profileObj.education[0]?.school || "School"}`
+    : "";
+
+  if (ANTHROPIC_KEY) {
+    const systemPrompt = `
+You write professional, concise cover
+letters for job applications.
+
+Rules:
+- Maximum 3 paragraphs
+- Maximum 250 words total
+- Professional but warm tone
+- Specific to the job and company
+- Highlight relevant experience
+- No generic filler phrases
+- Do not start with "I am writing to"
+- Do not use "To Whom It May Concern"
+- End with enthusiasm for the role
+- Return ONLY the cover letter text
+  No subject line, no date, no address
+    `.trim();
+
+    const userMessage = `
+Write a cover letter for this application:
+
+Company: ${companyName || "the company"}
+Role: ${pageTitle || "the position"}
+
+Job Description:
+${String(jobDescription || "Not available").substring(0, 2000)}
+
+Applicant Profile:
+Name: ${name}
+Current Title: ${currentTitle}
+Years Experience: ${yearsExp}
+Skills: ${skills}
+${recentWork}
+${education}
+LinkedIn: ${profileObj.linkedin || ""}
+
+Write a targeted 3-paragraph cover
+letter that:
+1. Opens with enthusiasm for THIS role
+   at THIS company specifically
+2. Connects their experience to
+   the job requirements
+3. Closes with next steps
+    `.trim();
+
+    const letter = await callClaude(systemPrompt, userMessage, 600);
+    if (String(letter || "").trim()) {
+      return String(letter).trim();
+    }
+  }
+
+  return generateTemplateLetter(
+    name,
+    companyName,
+    currentTitle,
+    pageTitle,
+    skills,
+    recentWork
+  );
+}
+
 function templateQuestion(field, companyName) {
   const label = String(field?.label || field?.key || "").toLowerCase();
   const co = companyName || "This company";
@@ -1092,6 +1188,62 @@ wss.on("connection", (ws) => {
           break;
         }
 
+        case "GENERATE_COVER_LETTER": {
+          if (!sessionChatId) break;
+          const {
+            jobDescription = "",
+            companyName = "",
+            pageTitle = "",
+            url = "",
+            fieldLabel = "Cover Letter"
+          } = msg.payload || {};
+
+          const session = sessions.get(sessionChatId) || {};
+          const profile = session.profile || {};
+
+          console.log("[CoverLetter] Generating for:", companyName);
+
+          const coverLetter = await generateCoverLetter(
+            jobDescription,
+            companyName,
+            profile,
+            pageTitle
+          );
+
+          sendWs(ws, {
+            type: "FILL_COVER_LETTER",
+            coverLetter
+          });
+
+          const preview = String(coverLetter || "").substring(0, 300);
+          const hasMore = String(coverLetter || "").length > 300;
+          const quotedPreview = `"${preview}${hasMore ? "..." : ""}"`;
+
+          await bot.sendMessage(
+            sessionChatId,
+            `✍️ Cover letter written for ${companyName || "this role"}:\n\n` +
+            `${quotedPreview}\n\n` +
+            "Cover letter has been filled in.\n" +
+            "Reply:\n" +
+            "• YES to submit as-is\n" +
+            "• \"edit cover letter [instruction]\" to change it\n" +
+            "• \"regenerate\" for a new version"
+          );
+
+          session.coverLetter = coverLetter;
+          session.coverLetterContext = {
+            jobDescription,
+            companyName,
+            pageTitle,
+            url,
+            fieldLabel
+          };
+          session.lastJobDescription = jobDescription;
+          session.lastJobTitle = pageTitle;
+          sessions.set(sessionChatId, session);
+          break;
+        }
+
         case "FIELD_UPDATED": {
           if (!sessionChatId) break;
           const {
@@ -1325,6 +1477,74 @@ bot.on("message", async (msg) => {
       chatId,
       "✅ Saved education.\nType \"fill\" to retry the form."
     );
+    return;
+  }
+
+  const editMatch = text.match(/^edit\s+cover\s*letter\s+(.+)/i);
+  const rewriteMatch = text.match(/^rewrite\s+cover\s*letter\s+(.+)/i);
+  const isRegenerate = /^regenerate$/i.test(trimmed);
+  if (editMatch || rewriteMatch || isRegenerate) {
+    const current = sessions.get(chatId) || {};
+    if (!current.coverLetterContext) {
+      await bot.sendMessage(chatId, "No cover letter to edit. Fill a form first.");
+      return;
+    }
+
+    const instruction = editMatch
+      ? String(editMatch[1] || "").trim()
+      : rewriteMatch
+        ? String(rewriteMatch[1] || "").trim()
+        : "rewrite it";
+    await bot.sendMessage(chatId, "✍️ Rewriting cover letter...");
+
+    const {
+      jobDescription,
+      companyName,
+      pageTitle
+    } = current.coverLetterContext;
+    const profile = current.profile || {};
+
+    let newLetter = "";
+    if (ANTHROPIC_KEY && (editMatch || rewriteMatch) && !isRegenerate) {
+      const systemPrompt = "Edit the cover letter as instructed. Return only the updated letter text.";
+      const userMessage =
+        `Current cover letter:\n${current.coverLetter || ""}\n\n` +
+        `Instruction: ${instruction}\n\n` +
+        "Return the updated letter only.";
+
+      newLetter = String(await callClaude(systemPrompt, userMessage, 600) || "").trim();
+    }
+
+    if (!newLetter) {
+      newLetter = await generateCoverLetter(
+        jobDescription,
+        companyName,
+        profile,
+        pageTitle
+      );
+    }
+
+    if (newLetter && isWsOpen(current.ws)) {
+      sendWs(current.ws, {
+        type: "FILL_COVER_LETTER",
+        coverLetter: newLetter
+      });
+
+      const preview = String(newLetter).substring(0, 300);
+      const quotedPreview = `"${preview}${newLetter.length > 300 ? "..." : ""}"`;
+      await bot.sendMessage(
+        chatId,
+        `✅ Cover letter updated:\n\n${quotedPreview}\n\n` +
+        "Reply YES to submit or edit again."
+      );
+
+      current.coverLetter = newLetter;
+      sessions.set(chatId, current);
+    } else if (!isWsOpen(current.ws)) {
+      await bot.sendMessage(chatId, "Desktop not connected.");
+    } else {
+      await bot.sendMessage(chatId, "Could not rewrite cover letter right now.");
+    }
     return;
   }
 
