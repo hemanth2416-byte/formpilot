@@ -1,0 +1,120 @@
+:root {
+  /* Core gradients */
+  --fp-gradient-primary: linear-gradient(135deg, #4A1FA8 0%, #6B35CC 60%, #7C3AED 100%);
+  --fp-gradient-gold: linear-gradient(135deg, #F5A623 0%, #FF8C42 100%);
+  --fp-gradient-hero: linear-gradient(145deg, #0D0D2B 0%, #1A0A3A 35%, #0D1535 70%, #0A0D2B 100%);
+  --fp-gradient-button: linear-gradient(135deg, #4A1FA8 0%, #6B35CC 100%);
+  --fp-gradient-button-gold: linear-gradient(135deg, #F5A623 0%, #FF8C42 100%);
+  --fp-gradient-card: linear-gradient(135deg, rgba(74, 31, 168, 0.1) 0%, rgba(107, 53, 204, 0.05) 100%);
+  --fp-gradient-success: linear-gradient(135deg, #10B981 0%, #059669 100%);
+
+  /* Brand colors */
+  --fp-purple: #4A1FA8;
+  --fp-purple-mid: #6B35CC;
+  --fp-purple-light: #7C6FCD;
+  --fp-gold: #F5A623;
+  --fp-gold-dark: #E09010;
+  --fp-orange: #FF8C42;
+  --fp-blue: #2563EB;
+  --fp-navy: #0D0D2B;
+
+  /* Accent = gold */
+  --fp-accent: #F5A623;
+  --fp-accent-glow: rgba(245, 166, 35, 0.35);
+
+  /* Backgrounds */
+  --fp-bg: #FFFFFF;
+  --fp-bg-subtle: #F5F3FF;
+  --fp-bg-dark: #0D0D2B;
+
+  /* Text */
+  --fp-text: #1A1A2E;
+  --fp-text-2: #4A4A6A;
+  --fp-text-3: #8A8AAA;
+  --fp-text-light: #FFFFFF;
+
+  /* Borders */
+  --fp-border: rgba(74, 31, 168, 0.15);
+  --fp-border-gold: rgba(245, 166, 35, 0.4);
+  --fp-border-strong: rgba(74, 31, 168, 0.3);
+
+  /* Status */
+  --fp-success: #10B981;
+  --fp-warning: #F59E0B;
+  --fp-error: #EF4444;
+
+  /* Typography */
+  --fp-font: -apple-system, BlinkMacSystemFont, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI", system-ui, sans-serif;
+
+  /* Radii */
+  --fp-r-sm: 6px;
+  --fp-r-md: 10px;
+  --fp-r-lg: 16px;
+  --fp-r-xl: 24px;
+  --fp-r-full: 9999px;
+
+  /* Shadows */
+  --fp-shadow-purple: 0 8px 32px rgba(74, 31, 168, 0.35);
+  --fp-shadow-gold: 0 8px 32px rgba(245, 166, 35, 0.4);
+  --fp-shadow-card: 0 4px 24px rgba(0, 0, 0, 0.08);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--fp-font);
+  color: var(--fp-text);
+  background: var(--fp-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+.fp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-radius: var(--fp-r-md);
+  font-family: var(--fp-font);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.fp-btn:active {
+  transform: scale(0.97);
+}
+
+.fp-btn-primary {
+  background: var(--fp-gradient-button-gold);
+  color: var(--fp-navy);
+  font-weight: 700;
+  box-shadow: var(--fp-shadow-gold);
+}
+
+.fp-btn-secondary {
+  background: #fff;
+  color: var(--fp-purple);
+  border: 1.5px solid var(--fp-border-strong);
+}
+
+.fp-input {
+  width: 100%;
+  border: 1px solid var(--fp-border);
+  border-radius: var(--fp-r-md);
+  padding: 10px 12px;
+  font-size: 14px;
+  font-family: var(--fp-font);
+  color: var(--fp-text);
+  background: #fff;
+}
+
+.fp-input:focus {
+  outline: 0;
+  border-color: var(--fp-purple-mid);
+  box-shadow: 0 0 0 3px rgba(107, 53, 204, 0.15);
+}

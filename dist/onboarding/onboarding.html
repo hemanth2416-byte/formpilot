@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FormPilot Setup</title>
+  <link rel="stylesheet" href="../shared/fp-design.css">
+  <link rel="stylesheet" href="onboarding.css">
+</head>
+<body>
+
+<div id="splash" class="screen screen-splash">
+  <div class="splash-bg"></div>
+
+  <div class="splash-content">
+    <div class="logo-wrap">
+      <img
+        src="../assets/logo.png"
+        alt="FormPilot"
+        class="logo-img"
+        onerror="this.style.display='none';document.querySelector('.logo-fallback').style.display='flex'">
+      <div class="logo-fallback" style="display:none">FP</div>
+    </div>
+
+    <h1 class="splash-headline">
+      Your job applications,<br>handled.
+    </h1>
+
+    <p class="splash-sub">
+      Upload your resume once.<br>
+      I fill every form from here.
+    </p>
+
+    <button id="btnStart" class="btn-cta">
+      Get started — it's free
+    </button>
+
+    <p class="splash-trust">
+      ?? Encrypted · No account · No server
+    </p>
+  </div>
+</div>
+
+<div id="chat" class="screen screen-chat" style="display:none">
+  <div class="chat-header">
+    <div class="chat-header-left">
+      <div class="header-avatar">
+        <img
+          src="../assets/logo.png"
+          alt="FormPilot"
+          class="header-logo"
+          onerror="this.replaceWith(Object.assign(document.createElement('span'),{textContent:'FP',style:'font-size:12px;font-weight:700;line-height:1;color:#fff;'}))">
+      </div>
+      <div class="header-info">
+        <span class="header-name">FormPilot</span>
+        <span class="header-status">
+          <span class="status-dot"></span>
+          Setting up your profile
+        </span>
+      </div>
+    </div>
+    <div class="progress-wrap">
+      <div id="progressBar" class="progress-bar"></div>
+    </div>
+  </div>
+
+  <div id="messages" class="messages"></div>
+
+  <div id="typing" class="typing-wrap" style="display:none">
+    <div class="typing-indicator">
+      <span></span><span></span><span></span>
+    </div>
+  </div>
+
+  <div id="chips" class="chips-row"></div>
+
+  <div class="input-row">
+    <label class="attach-btn" title="Attach resume">
+      ??
+      <input
+        type="file"
+        id="fileInput"
+        accept=".pdf,.doc,.docx,.txt"
+        style="display:none">
+    </label>
+    <input
+      type="text"
+      id="textInput"
+      class="chat-input"
+      placeholder="Type here...">
+    <button id="btnSend" class="send-btn">?</button>
+  </div>
+</div>
+
+<div id="finalActions" class="final-actions" style="display:none">
+  <button id="btnDashboard" class="btn-secondary">Open Dashboard</button>
+  <button id="btnFinish" class="btn-cta btn-cta-sm">Start Applying</button>
+</div>
+
+<script src="../shared/pdf.min.js"></script>
+<script type="module" src="onboarding.js"></script>
+</body>
+</html>

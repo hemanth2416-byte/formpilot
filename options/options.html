@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>FormPilot Settings</title>
+    <link rel="stylesheet" href="../shared/fp-design.css">
+    <link rel="stylesheet" href="options.css">
+  </head>
+  <body>
+    <header class="fp-options-header">
+      <div class="fp-options-header-inner">
+        <div class="fp-header-logo">
+          <img src="../assets/logo.png" alt="FormPilot" class="fp-logo-img">
+          <div>
+            <div class="fp-header-title">FormPilot</div>
+            <div class="fp-header-sub">Settings</div>
+          </div>
+        </div>
+      </div>
+      <div class="fp-header-gold-line"></div>
+    </header>
+
+    <main class="fp-options-main">
+      <section class="fp-card" id="profileSection">
+        <h2 class="fp-section-title">&#128100; Your Profile</h2>
+
+        <div class="fp-profile-row">
+          <div class="fp-profile-avatar">
+            <img src="../assets/logo.png" alt="Profile">
+          </div>
+          <div class="fp-profile-info">
+            <div id="profileNameDisplay" class="fp-profile-name">Loading...</div>
+            <div class="fp-profile-meta">
+              <span id="profileStrengthDisplay" class="fp-strength-badge">0% complete</span>
+            </div>
+            <div class="fp-progress-bar">
+              <div id="profileProgressBar" class="fp-progress-fill" style="width:0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="fp-button-row">
+          <button id="editProfileBtn" class="fp-btn fp-btn-primary" type="button">&#9997;&#65039; Edit Profile</button>
+          <button id="redoSetupBtn" class="fp-btn fp-btn-secondary" type="button">&#128260; Redo Setup</button>
+        </div>
+      </section>
+
+      <section class="fp-card" id="aiSection">
+        <h2 class="fp-section-title">&#129504; AI Configuration</h2>
+
+        <div class="fp-field-group">
+          <label class="fp-label" for="aiProvider">AI Provider</label>
+          <select id="aiProvider" class="fp-select">
+            <option value="gemini">Google Gemini (Recommended)</option>
+            <option value="openai">OpenAI GPT</option>
+            <option value="claude">Anthropic Claude</option>
+          </select>
+        </div>
+
+        <div class="fp-field-group">
+          <label class="fp-label" for="aiKeyInput">API Key</label>
+          <div class="fp-input-row">
+            <input type="password" id="aiKeyInput" class="fp-input" placeholder="Paste your API key...">
+            <button id="toggleKeyBtn" class="fp-btn fp-btn-icon" title="Show or hide key" type="button">&#128065;</button>
+          </div>
+          <div id="aiKeyStatus" class="fp-field-hint"></div>
+        </div>
+
+        <button id="saveAiKeyBtn" class="fp-btn fp-btn-primary" type="button">Save API Key</button>
+      </section>
+
+      <section class="fp-card" id="resumeSection">
+        <h2 class="fp-section-title">&#128203; Resume</h2>
+
+        <div id="resumeStatus" class="fp-resume-status">Checking...</div>
+
+        <div class="fp-button-row">
+          <label class="fp-btn fp-btn-primary" for="resumeUpload">&#128206; Upload New Resume</label>
+          <input type="file" id="resumeUpload" accept=".pdf,.doc,.docx,.txt" style="display:none">
+        </div>
+      </section>
+
+      <section class="fp-card" id="prefsSection">
+        <h2 class="fp-section-title">&#9881;&#65039; Fill Preferences</h2>
+
+        <div class="fp-toggle-row">
+          <div class="fp-toggle-info">
+            <div class="fp-toggle-label">Auto-advance pages</div>
+            <div class="fp-toggle-hint">Automatically move to next page after filling</div>
+          </div>
+          <label class="fp-toggle">
+            <input type="checkbox" id="autoAdvance" checked>
+            <span class="fp-toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="fp-toggle-row">
+          <div class="fp-toggle-info">
+            <div class="fp-toggle-label">AI-powered fill</div>
+            <div class="fp-toggle-hint">Use AI to fill open text fields</div>
+          </div>
+          <label class="fp-toggle">
+            <input type="checkbox" id="aiFillEnabled" checked>
+            <span class="fp-toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="fp-toggle-row fp-toggle-last">
+          <div class="fp-toggle-info">
+            <div class="fp-toggle-label">Auto-upload resume</div>
+            <div class="fp-toggle-hint">Automatically upload stored resume to file fields</div>
+          </div>
+          <label class="fp-toggle">
+            <input type="checkbox" id="autoUploadResume" checked>
+            <span class="fp-toggle-slider"></span>
+          </label>
+        </div>
+
+        <button id="savePrefsBtn" class="fp-btn fp-btn-primary" type="button">Save Preferences</button>
+      </section>
+
+      <section class="fp-card" id="telegramSection">
+        <h2 class="fp-section-title">&#128241; Telegram Bot</h2>
+
+        <div id="telegramStatus" class="fp-resume-status">Not connected</div>
+
+        <div class="fp-field-group">
+          <label class="fp-label" for="tgServerUrl">Server URL</label>
+          <input
+            type="text"
+            id="tgServerUrl"
+            class="fp-input"
+            placeholder="https://your-app.up.railway.app"
+          >
+          <div class="fp-field-hint">Your Railway deployment URL</div>
+        </div>
+
+        <div class="fp-field-group">
+          <label class="fp-label" for="tgPairCode">Pairing Code</label>
+          <input
+            type="text"
+            id="tgPairCode"
+            class="fp-input"
+            placeholder="FP-XXXX"
+            maxlength="7"
+          >
+          <div class="fp-field-hint">
+            Get code from @FormPilotBot on Telegram - type /start
+          </div>
+        </div>
+
+        <div class="fp-button-row">
+          <button id="tgConnectBtn" class="fp-btn fp-btn-primary" type="button">&#128279; Connect</button>
+          <button id="tgStatusBtn" class="fp-btn fp-btn-secondary" type="button">&#128225; Check Status</button>
+        </div>
+
+        <div class="fp-card" style="background:#F5F3FF;margin-top:14px;padding:14px">
+          <div style="font-weight:600;margin-bottom:8px;font-size:13px">
+            &#128241; How to connect:
+          </div>
+          <div style="font-size:13px;line-height:1.8;color:#4A4A6A">
+            1. Open Telegram - search <strong>@FormPilotBot</strong><br>
+            2. Type <code>/start</code><br>
+            3. Copy the code (FP-XXXX)<br>
+            4. Paste the Railway URL above<br>
+            5. Paste your code above<br>
+            6. Click Connect
+          </div>
+        </div>
+      </section>
+
+      <section class="fp-card fp-card-danger" id="dangerSection">
+        <h2 class="fp-section-title fp-danger-title">&#9888;&#65039; Data</h2>
+
+        <div class="fp-button-row">
+          <button id="exportDataBtn" class="fp-btn fp-btn-secondary" type="button">&#128228; Export Profile</button>
+          <button id="clearDataBtn" class="fp-btn fp-btn-danger" type="button">&#128465; Clear All Data</button>
+        </div>
+      </section>
+    </main>
+
+    <script src="options.js"></script>
+  </body>
+</html>

@@ -1,0 +1,71 @@
+{
+  "manifest_version": 3,
+  "name": "FormPilot 2026",
+  "version": "1.0.0",
+  "description": "Autofills job applications on Workday, Greenhouse, and Lever. Your data stays private — stored locally, encrypted on device.",
+
+  "options_page": "dist/options/options.html",
+
+  "action": {
+    "default_title": "FormPilot 2026",
+    "default_popup": "dist/popup/popup.html",
+    "default_icon": {
+      "16": "assets/icon16.png",
+      "32": "assets/icon32.png",
+      "48": "assets/icon48.png",
+      "128": "assets/icon128.png"
+    }
+  },
+
+  "icons": {
+    "16": "assets/icon16.png",
+    "32": "assets/icon32.png",
+    "48": "assets/icon48.png",
+    "128": "assets/icon128.png"
+  },
+
+  "commands": {
+    "fill-form": {
+      "suggested_key": {
+        "default": "Alt+Shift+F",
+        "mac": "Alt+Shift+F"
+      },
+      "description": "Fill the current form with your profile"
+    }
+  },
+
+  "permissions": ["storage", "activeTab", "webNavigation", "identity", "notifications"],
+
+  "oauth2": {
+    "client_id": "PLACEHOLDER_CLIENT_ID.apps.googleusercontent.com",
+    "scopes": ["https://www.googleapis.com/auth/drive.appdata"]
+  },
+
+  "host_permissions": ["<all_urls>"],
+
+  "background": {
+    "service_worker": "dist/background.js",
+    "type": "module"
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["dist/content.js"],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
+
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none';"
+  },
+
+  "web_accessible_resources": [
+    {
+      "resources": ["assets/*", "onboarding/onboarding.html", "tracker/tracker.html", "privacy/privacy.html"],
+      "matches": ["chrome-extension://*/*", "<all_urls>"]
+    }
+  ]
+}

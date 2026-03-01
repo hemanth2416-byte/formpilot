@@ -1,0 +1,31 @@
+﻿<template id="tplCompanyDoc">
+  <div class="item companyItem">
+    <div class="row two">
+      <label>Company name<input data-key="name" type="text" placeholder="e.g., Roblox" /></label>
+      <label>Company domain<input data-key="domain" type="text" placeholder="e.g., greenhouse.io" /></label>
+    </div>
+    <div class="docRow">
+      <div>
+        <div class="docLabel">Resume override</div>
+        <div class="docMeta" data-doc-meta="resume">No file uploaded</div>
+      </div>
+      <div class="docActions">
+        <button class="btn small" data-doc-action="resumeReplace">Replace</button>
+        <button class="btn small danger" data-doc-action="resumeRemove">Remove</button>
+        <input data-doc-input="resume" type="file" accept=".pdf,.doc,.docx,.txt" hidden />
+      </div>
+    </div>
+    <div class="docRow">
+      <div>
+        <div class="docLabel">Cover letter override</div>
+        <div class="docMeta" data-doc-meta="coverLetter">No file uploaded</div>
+      </div>
+      <div class="docActions">
+        <button class="btn small" data-doc-action="coverReplace">Replace</button>
+        <button class="btn small danger" data-doc-action="coverRemove">Remove</button>
+        <input data-doc-input="coverLetter" type="file" accept=".pdf,.doc,.docx,.txt" hidden />
+      </div>
+    </div>
+    <button class="btn small danger remove">Remove company override</button>
+  </div>
+</template>

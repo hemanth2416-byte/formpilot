@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>My Applications — FormPilot</title>
+  <link rel="stylesheet" href="../shared/fp-design.css" />
+  <link rel="stylesheet" href="../../shared/theme.css" />
+  <link rel="stylesheet" href="tracker.css" />
+</head>
+<body>
+
+  <header class="tracker-header" role="banner">
+    <div class="tracker-brand">
+      <span class="brand-logo-wrap"><img src="../../assets/logo.png" alt="FormPilot logo" /></span>
+      <div class="brand-copy">
+        <span class="tracker-brand-name">FormPilot</span>
+        <span class="tracker-brand-sub">My Applications</span>
+      </div>
+    </div>
+
+    <div class="stats-bar" id="statsBar" role="region" aria-label="Application statistics">
+      <div class="stat-item">
+        <span class="stat-value" id="statTotal">—</span>
+        <span class="stat-label">Applied</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-value" id="statWeek">—</span>
+        <span class="stat-label">This week</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-value" id="statInterviewing">—</span>
+        <span class="stat-label">Interviewing</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-value" id="statResponse">—%</span>
+        <span class="stat-label">Response rate</span>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <button class="btn primary" id="btnAddManually" aria-label="Add application manually">+ Add Manually</button>
+    </div>
+  </header>
+
+  <main class="kanban-wrapper" aria-label="Application kanban board">
+    <div class="kanban-board" id="kanbanBoard" role="list">
+
+      <div class="column" data-status="applied">
+        <div class="column-header">
+          <span class="column-title">Applied</span>
+          <span class="column-count" id="cnt-applied">0</span>
+        </div>
+        <div class="column-body" id="col-applied">
+          <div class="empty-state">No applications here yet</div>
+        </div>
+      </div>
+
+      <div class="column" data-status="interviewing">
+        <div class="column-header">
+          <span class="column-title">Interviewing</span>
+          <span class="column-count" id="cnt-interviewing">0</span>
+        </div>
+        <div class="column-body" id="col-interviewing">
+          <div class="empty-state">No applications here yet</div>
+        </div>
+      </div>
+
+      <div class="column" data-status="offer">
+        <div class="column-header">
+          <span class="column-title">Offer</span>
+          <span class="column-count" id="cnt-offer">0</span>
+        </div>
+        <div class="column-body" id="col-offer">
+          <div class="empty-state">No applications here yet</div>
+        </div>
+      </div>
+
+      <div class="column" data-status="rejected">
+        <div class="column-header">
+          <span class="column-title">Rejected</span>
+          <span class="column-count" id="cnt-rejected">0</span>
+        </div>
+        <div class="column-body" id="col-rejected">
+          <div class="empty-state">No applications here yet</div>
+        </div>
+      </div>
+
+      <div class="column" data-status="archived">
+        <div class="column-header">
+          <span class="column-title">Archived</span>
+          <span class="column-count" id="cnt-archived">0</span>
+        </div>
+        <div class="column-body" id="col-archived">
+          <div class="empty-state">No applications here yet</div>
+        </div>
+      </div>
+
+    </div>
+  </main>
+
+  <div class="modal-overlay" id="addModal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal">
+      <h2 id="modal-title">Add Application</h2>
+
+      <div class="field-row">
+        <label>Company</label>
+        <input type="text" id="m-company" placeholder="Acme Corp" />
+      </div>
+      <div class="field-row">
+        <label>Role</label>
+        <input type="text" id="m-role" placeholder="Software Engineer" />
+      </div>
+      <div class="field-row">
+        <label>URL (optional)</label>
+        <input type="url" id="m-url" placeholder="https://..." />
+      </div>
+      <div class="field-row">
+        <label>Platform</label>
+        <select id="m-platform">
+          <option value="Generic">Generic</option>
+          <option value="Hosted portal">Hosted portal</option>
+          <option value="Company site">Company site</option>
+          <option value="Job board">Job board</option>
+          <option value="Referral form">Referral form</option>
+          <option value="External form">External form</option>
+          <option value="Other">Other</option>
+        </select>
+      </div>
+
+      <div class="modal-actions">
+        <button class="btn secondary" id="btnModalCancel" aria-label="Cancel adding application">Cancel</button>
+        <button class="btn primary" id="btnModalSave" aria-label="Save application">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="tracker.js"></script>
+</body>
+</html>

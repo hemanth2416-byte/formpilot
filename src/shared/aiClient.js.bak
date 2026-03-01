@@ -1,0 +1,76 @@
+/**
+ * aiClient.js — Optional AI enhancement for resume parsing via Claude Haiku.
+ *
+ * Called from options page only — never from content scripts or background.
+ * The API key is passed in by the caller and is never stored in this module's scope.
+ */
+
+/**
+ * Sends resume text to Claude Haiku and returns structured profile data.
+ * Returns null if the response cannot be parsed as JSON.
+ *
+ * @param {string} text  Raw resume text (will be truncated to 3000 chars)
+ * @param {string} apiKey  Anthropic API key (sk-ant-...)
+ * @returns {Promise<object|null>}
+ */
+export async function enhanceResumeWithAI(text, apiKey) {
+  if (!apiKey) return null;
+
+  const response = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: 'claude-haiku-4-5-20251001',
+      max_tokens: 1024,
+      messages: [{
+        role: 'user',
+        content: `Extract structured data from this resume.
+Return ONLY valid JSON, no markdown, no explanation:
+{
+  "firstName": "",
+  "lastName": "",
+  "email": "",
+  "phone": "",
+  "currentTitle": "",
+  "currentCompany": "",
+  "city": "",
+  "state": "",
+  "linkedin": "",
+  "github": "",
+  "website": "",
+  "yearsExperience": "",
+  "highestDegree": "",
+  "university": "",
+  "skills": []
+}
+
+Resume text:
+${text.slice(0, 3000)}`,
+      }],
+    }),
+  });
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err?.error?.message || `API error ${response.status}`);
+  }
+
+  const data = await response.json();
+  const raw = data?.content?.[0]?.text;
+  if (!raw) return null;
+
+  try {
+    return JSON.parse(raw);
+  } catch {
+    // Try to extract JSON block if the model added surrounding text
+    const match = raw.match(/\{[\s\S]*\}/);
+    if (match) {
+      try { return JSON.parse(match[0]); } catch { /* fall through */ }
+    }
+    return null;
+  }
+}

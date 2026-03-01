@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>FormPilot</title>
+    <link rel="stylesheet" href="../shared/fp-design.css">
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <div class="popup-header">
+      <div class="popup-logo">
+        <img src="../assets/logo.png" alt="FormPilot" onerror="this.style.display='none'">
+        <span class="popup-logo-fallback">FP</span>
+      </div>
+      <div class="popup-title">
+        <span class="popup-name">FormPilot</span>
+        <span class="popup-status"><span class="status-dot"></span>Ready to fill</span>
+      </div>
+      <button id="btnDash" class="icon-btn" title="Dashboard">?</button>
+    </div>
+
+    <div id="profileBar" class="profile-bar">
+      <div class="profile-info">
+        <span class="profile-line"><span id="profileName">Your profile</span> · <span id="profileScore">0%</span> complete</span>
+      </div>
+      <div class="profile-progress">
+        <div id="profileProgressBar" class="progress-fill"></div>
+      </div>
+    </div>
+
+    <button id="btnFill" class="btn-fill">Fill This Form ?</button>
+    <button id="btnOpenSetup" class="btn-open-setup" style="display:none">Open Setup</button>
+
+    <div id="fillResults" class="fill-results" style="display:none">
+      <div id="fillSummary" class="fill-summary"></div>
+      <div id="skippedList" class="skipped-list"></div>
+    </div>
+
+    <div class="popup-footer">
+      <button id="btnApps" class="footer-link">Applications</button>
+      <button id="btnSettings" class="footer-link">Settings</button>
+    </div>
+
+    <div id="debugSection" style="display:none">
+      <pre id="debugOutput"></pre>
+    </div>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

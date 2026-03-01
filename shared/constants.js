@@ -1,0 +1,7 @@
+﻿export const EXT_NAME = "FormPilot 2026";
+export const MSG = {
+  PING: "FORMPILOT_PING",
+  PONG: "FORMPILOT_PONG",
+  SCAN: "FORMPILOT_SCAN",
+  SCAN_RESULT: "FORMPILOT_SCAN_RESULT"
+};

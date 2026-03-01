@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — FormPilot 2026</title>
+  <link rel="stylesheet" href="../shared/fp-design.css" />
+  <link rel="stylesheet" href="../../shared/theme.css" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--fp-font);
+      color: var(--fp-text);
+      background: #F5F3FF;
+      padding: 0 16px 60px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 14px 20px;
+      background: var(--fp-gradient-primary);
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      margin: 0 -16px 22px;
+    }
+    .header::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2px;
+      background: var(--fp-gradient-gold);
+    }
+    .header-main {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .header-logo {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: 2px solid #F5A623;
+      background: rgba(255,255,255,0.15);
+      overflow: hidden;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .header-logo img { width: 100%; height: 100%; object-fit: cover; }
+    .header h1 { margin: 0; font-size: 18px; color: #fff; font-weight: 700; }
+    .header p { margin: 4px 0 0; font-size: 12px; color: rgba(255,255,255,0.75); }
+    .page {
+      max-width: 760px;
+      margin: 0 auto;
+    }
+    .card {
+      background: #fff;
+      border: 1px solid var(--fp-border);
+      border-radius: 14px;
+      padding: 20px 24px;
+      box-shadow: var(--fp-shadow-card);
+      margin-bottom: 16px;
+    }
+    h2 { font-size: 14px; font-weight: 700; margin: 0 0 10px; color: var(--fp-text); }
+    p, li { font-size: 13px; color: var(--fp-text-2); line-height: 1.65; margin: 0 0 8px; }
+    ul { padding-left: 18px; margin: 0 0 8px; }
+    .highlight {
+      background: linear-gradient(135deg, rgba(74,31,168,0.08) 0%, rgba(107,53,204,0.04) 100%);
+      border-left: 3px solid #F5A623;
+      padding: 10px 14px;
+      border-radius: 0 8px 8px 0;
+      margin: 12px 0;
+    }
+    .highlight p { color: var(--fp-text); margin: 0; }
+    .last-updated { font-size: 11px; color: var(--fp-text-2); text-align: right; margin-top: 24px; }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="header-main">
+      <span class="header-logo"><img src="../../assets/logo.png" alt="FormPilot logo" /></span>
+      <div>
+        <h1>Privacy Policy</h1>
+        <p>FormPilot 2026 Chrome Extension</p>
+      </div>
+    </div>
+  </header>
+
+  <main class="page" role="main">
+    <div class="card">
+      <div class="highlight">
+        <p><strong>FormPilot is privacy-first.</strong> Your personal data never leaves your device. There is no server, no account, and no telemetry.</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Data We Collect</h2>
+      <p>FormPilot does <strong>not</strong> collect, transmit, or sell any personal data. All information you enter stays on your device.</p>
+      <p>The following data is stored <em>locally</em> in your browser using <code>chrome.storage.local</code>:</p>
+      <ul>
+        <li>Your profile fields (name, email, phone, address, etc.)</li>
+        <li>Application settings (safe mode, EEO preferences)</li>
+        <li>Job tracker entries you create manually or automatically</li>
+        <li>Learned field corrections per website</li>
+        <li>Floating button position per hostname</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>Encryption</h2>
+      <p>All personally identifiable information (PII) in your profile is encrypted at rest using <strong>AES-GCM 256-bit encryption</strong>. The encryption key is stored in <code>chrome.storage.session</code> and is automatically cleared when the browser closes.</p>
+    </div>
+
+    <div class="card">
+      <h2>Permissions Used</h2>
+      <ul>
+        <li><strong>storage</strong> — to save your profile and settings locally</li>
+        <li><strong>activeTab</strong> — to read and fill form fields on the current page</li>
+        <li><strong>webNavigation</strong> — to detect page loads for SPA support</li>
+        <li><strong>tabs</strong> — to communicate between the popup and content script</li>
+        <li><strong>identity</strong> — optional, only used for Google Drive backup if you enable it</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>Google Drive Sync (Optional)</h2>
+      <p>If you choose to enable Google Drive backup, FormPilot uses the <code>drive.appdata</code> scope to store a single encrypted backup file (<code>formpilot-sync.json</code>) in your Google Drive App Data folder — invisible to other apps and not visible in your Drive UI.</p>
+      <p>Drive sync requires your explicit consent each time it is triggered. You can disable it at any time in Settings.</p>
+    </div>
+
+    <div class="card">
+      <h2>AI Resume Parsing (Optional)</h2>
+      <p>If you provide a Claude API key in Settings, FormPilot can use the Claude Haiku model to enhance resume parsing. Your API key is stored locally (never transmitted to FormPilot servers) and requests are sent directly from your browser to Anthropic's API. FormPilot does not log or store any AI responses.</p>
+    </div>
+
+    <div class="card">
+      <h2>No Analytics or Tracking</h2>
+      <p>FormPilot contains no analytics, crash reporting, or usage tracking. No data is sent to FormPilot's developers or any third party.</p>
+    </div>
+
+    <div class="card">
+      <h2>Data Deletion</h2>
+      <p>To delete all FormPilot data, go to <strong>chrome://extensions</strong> ? FormPilot ? <em>Remove</em>. This permanently deletes all locally stored profile data, settings, and job tracker entries.</p>
+      <p>You can also clear individual data types from the Settings ? Debug panel.</p>
+    </div>
+
+    <div class="card">
+      <h2>Contact</h2>
+      <p>For questions about this privacy policy, please open an issue on the FormPilot GitHub repository.</p>
+    </div>
+
+    <p class="last-updated">Last updated: February 2026 · Version 1.0.0</p>
+  </main>
+</body>
+</html>
