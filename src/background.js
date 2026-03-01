@@ -2200,6 +2200,55 @@ async function handleServerMessage(msg) {
       break;
     }
 
+    case "REQUEST_JOBS": {
+      try {
+        const jobsResult = await handleGetJobs();
+        const statsResult = await handleGetJobStats();
+        socketSend({
+          type: "JOBS_DATA",
+          payload: {
+            jobs: Array.isArray(jobsResult?.jobs) ? jobsResult.jobs : [],
+            stats: statsResult?.stats || {}
+          }
+        });
+      } catch (err) {
+        socketSend({
+          type: "JOBS_DATA",
+          payload: {
+            jobs: [],
+            stats: {}
+          },
+          error: String(err?.message || err)
+        });
+      }
+      break;
+    }
+
+    case "UPDATE_JOB_STATUS": {
+      const id = String(msg?.payload?.id || "").trim();
+      const status = String(msg?.payload?.status || "").trim();
+      if (!id || !status) {
+        socketSend({
+          type: "JOB_STATUS_UPDATED",
+          payload: { id, status, ok: false }
+        });
+        break;
+      }
+      try {
+        await handleUpdateJob({ id, status });
+        socketSend({
+          type: "JOB_STATUS_UPDATED",
+          payload: { id, status, ok: true }
+        });
+      } catch {
+        socketSend({
+          type: "JOB_STATUS_UPDATED",
+          payload: { id, status, ok: false }
+        });
+      }
+      break;
+    }
+
     case "FILL_COVER_LETTER": {
       const coverLetter = String(msg.coverLetter || msg?.payload?.coverLetter || "").trim();
       if (!coverLetter) break;

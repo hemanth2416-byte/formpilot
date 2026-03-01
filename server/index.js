@@ -889,6 +889,356 @@ function checkSearchCooldown(chatId) {
   return { allowed: true };
 }
 
+async function requestJobsFromExtension(chatId) {
+  const session = sessions.get(chatId) || {};
+  const ws = session.ws;
+
+  if (!isWsOpen(ws)) {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const resolver = (data) => {
+      clearTimeout(timeout);
+      const latest = sessions.get(chatId) || {};
+      if (latest.pendingJobsRequest === resolver) {
+        latest.pendingJobsRequest = null;
+        sessions.set(chatId, latest);
+      }
+      resolve(data);
+    };
+
+    const timeout = setTimeout(() => {
+      const latest = sessions.get(chatId) || {};
+      if (latest.pendingJobsRequest === resolver) {
+        latest.pendingJobsRequest = null;
+        sessions.set(chatId, latest);
+      }
+      resolve(null);
+    }, 5000);
+
+    session.pendingJobsRequest = resolver;
+    sessions.set(chatId, session);
+
+    if (!sendWs(ws, { type: "REQUEST_JOBS" })) {
+      clearTimeout(timeout);
+      const latest = sessions.get(chatId) || {};
+      if (latest.pendingJobsRequest === resolver) {
+        latest.pendingJobsRequest = null;
+        sessions.set(chatId, latest);
+      }
+      resolve(null);
+    }
+  });
+}
+
+async function updateJobStatusInExtension(chatId, id, status) {
+  const session = sessions.get(chatId) || {};
+  const ws = session.ws;
+
+  if (!isWsOpen(ws)) {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const resolver = (data) => {
+      clearTimeout(timeout);
+      const latest = sessions.get(chatId) || {};
+      if (latest.pendingStatusUpdate === resolver) {
+        latest.pendingStatusUpdate = null;
+        sessions.set(chatId, latest);
+      }
+      resolve(data);
+    };
+
+    const timeout = setTimeout(() => {
+      const latest = sessions.get(chatId) || {};
+      if (latest.pendingStatusUpdate === resolver) {
+        latest.pendingStatusUpdate = null;
+        sessions.set(chatId, latest);
+      }
+      resolve(null);
+    }, 5000);
+
+    session.pendingStatusUpdate = resolver;
+    sessions.set(chatId, session);
+
+    if (!sendWs(ws, { type: "UPDATE_JOB_STATUS", payload: { id, status } })) {
+      clearTimeout(timeout);
+      const latest = sessions.get(chatId) || {};
+      if (latest.pendingStatusUpdate === resolver) {
+        latest.pendingStatusUpdate = null;
+        sessions.set(chatId, latest);
+      }
+      resolve(null);
+    }
+  });
+}
+
+function formatApplicationStatus(jobs, stats) {
+  if (!jobs?.length) {
+    return (
+      "📊 No applications yet.\n\n" +
+      "Start applying:\n" +
+      "• Open a job and type \"fill\"\n" +
+      "• Or: \"Find Python jobs in SF\""
+    );
+  }
+
+  const safeStats = stats && typeof stats === "object" ? stats : {};
+  let msg = "📊 Application Tracker\n\n";
+
+  msg +=
+    `Total: ${Number(safeStats.totalApplied || jobs.length)} applied\n` +
+    `This week: ${Number(safeStats.thisWeek || 0)}\n` +
+    `Interviewing: ${Number(safeStats.interviewing || 0)}\n` +
+    `Response rate: ${Number(safeStats.responseRate || 0)}%\n\n`;
+
+  const recent = [...(jobs || [])]
+    .sort((a, b) => Number(b.appliedAt || 0) - Number(a.appliedAt || 0))
+    .slice(0, 5);
+
+  msg += "📋 Recent:\n";
+
+  recent.forEach((job) => {
+    const statusEmoji = {
+      applied: "📤",
+      interviewing: "🎯",
+      offer: "🎉",
+      rejected: "❌",
+      archived: "📦"
+    }[job.status] || "📤";
+
+    const daysAgo = Math.floor(
+      (Date.now() - Number(job.appliedAt || 0)) /
+      (1000 * 60 * 60 * 24)
+    );
+
+    const when = daysAgo === 0
+      ? "today"
+      : daysAgo === 1
+        ? "yesterday"
+        : `${daysAgo}d ago`;
+
+    msg +=
+      `${statusEmoji} ${job.company} — ${job.role}\n` +
+      `   ${when} • ${job.status}\n\n`;
+  });
+
+  if (jobs.length > 5) {
+    msg += `+${jobs.length - 5} more\n\n`;
+  }
+
+  msg +=
+    "Update status:\n" +
+    "\"Adobe interviewing\"\n" +
+    "\"Stripe rejected\"\n" +
+    "\"Google offer\"";
+
+  return msg;
+}
+
+function parseStatusUpdate(text) {
+  const STATUSES = {
+    interviewing: "interviewing",
+    interview: "interviewing",
+    rejected: "rejected",
+    reject: "rejected",
+    offer: "offer",
+    offered: "offer",
+    archived: "archived",
+    archive: "archived",
+    applied: "applied"
+  };
+
+  const input = String(text || "").trim();
+  const lower = input.toLowerCase();
+
+  for (const [keyword, status] of Object.entries(STATUSES)) {
+    if (lower.includes(keyword)) {
+      const company = input
+        .replace(new RegExp(keyword, "gi"), "")
+        .trim();
+      if (company.length > 1) {
+        return { company, status };
+      }
+    }
+  }
+  return null;
+}
+
+async function checkFollowUps(chatId) {
+  const session = sessions.get(chatId) || {};
+  if (!isWsOpen(session.ws)) return;
+
+  const data = await requestJobsFromExtension(chatId);
+  if (!data?.jobs?.length) return;
+
+  const now = Date.now();
+  const sevenDays = 7 * 24 * 60 * 60 * 1000;
+
+  const needFollowUp = data.jobs
+    .filter((job) =>
+      String(job?.status || "") === "applied" &&
+      (now - Number(job?.appliedAt || 0)) >= sevenDays
+    )
+    .sort((a, b) => Number(a.appliedAt || 0) - Number(b.appliedAt || 0))
+    .slice(0, 3);
+
+  if (needFollowUp.length === 0) return;
+
+  let msg =
+    "⏰ Follow-up reminder!\n\n" +
+    "These applications have no response after 7+ days:\n\n";
+
+  needFollowUp.forEach((job) => {
+    const days = Math.floor(
+      (now - Number(job.appliedAt || 0)) /
+      (1000 * 60 * 60 * 24)
+    );
+    msg +=
+      `• ${job.company} — ${job.role}\n` +
+      `  Applied ${days} days ago\n\n`;
+  });
+
+  msg +=
+    "Reply:\n" +
+    "\"followup Adobe\" to mark followed\n" +
+    "\"reject Adobe\" if no longer interested";
+
+  await bot.sendMessage(chatId, msg);
+}
+
+async function sendWeeklyDigest(chatId) {
+  const session = sessions.get(chatId) || {};
+  if (!isWsOpen(session.ws)) return;
+
+  const data = await requestJobsFromExtension(chatId);
+  if (!data?.stats) return;
+
+  const stats = data.stats || {};
+  const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+
+  const offers = jobs.filter((job) => job.status === "offer").length;
+  const interviews = jobs.filter((job) => job.status === "interviewing").length;
+
+  let msg = "📊 Weekly Job Search Summary\n\n";
+
+  msg +=
+    `Applied this week: ${Number(stats.thisWeek || 0)}\n` +
+    `Total applications: ${Number(stats.totalApplied || jobs.length)}\n` +
+    `Interviews: ${interviews}\n` +
+    `Offers: ${offers}\n` +
+    `Response rate: ${Number(stats.responseRate || 0)}%\n\n`;
+
+  if (Number(stats.hoursSaved || 0) > 0) {
+    msg += `⏱ Time saved: ${stats.hoursSaved} hours\n\n`;
+  }
+
+  if (interviews > 0) {
+    msg += `🎯 You have ${interviews} active interview${interviews > 1 ? "s" : ""}!\n`;
+  }
+
+  if (Number(stats.thisWeek || 0) === 0) {
+    msg +=
+      "💡 Tip: Apply to 5 jobs this week to increase your chances.\n" +
+      "Type \"find [role] in [city]\"";
+  } else if (Number(stats.thisWeek || 0) < 5) {
+    msg += "💡 Great start! Try to hit 5 applications this week.";
+  } else {
+    msg += "🔥 Great week! Keep going!";
+  }
+
+  await bot.sendMessage(chatId, msg);
+}
+
+function setupTrackingSchedules(chatId) {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const weekMs = 7 * 24 * 60 * 60 * 1000;
+  const session = sessions.get(chatId) || {};
+
+  if (session.followUpInterval) {
+    clearInterval(session.followUpInterval);
+  }
+  if (session.weeklyInterval) {
+    clearInterval(session.weeklyInterval);
+  }
+
+  const followUpInterval = setInterval(async () => {
+    const sess = sessions.get(chatId) || {};
+    if (isWsOpen(sess.ws)) {
+      await checkFollowUps(chatId);
+      sess.lastFollowUpCheck = Date.now();
+      sessions.set(chatId, sess);
+    } else {
+      clearInterval(followUpInterval);
+      const latest = sessions.get(chatId) || {};
+      if (latest.followUpInterval === followUpInterval) {
+        latest.followUpInterval = null;
+        sessions.set(chatId, latest);
+      }
+    }
+  }, dayMs);
+
+  const weeklyInterval = setInterval(async () => {
+    const sess = sessions.get(chatId) || {};
+    if (isWsOpen(sess.ws)) {
+      await sendWeeklyDigest(chatId);
+    } else {
+      clearInterval(weeklyInterval);
+      const latest = sessions.get(chatId) || {};
+      if (latest.weeklyInterval === weeklyInterval) {
+        latest.weeklyInterval = null;
+        sessions.set(chatId, latest);
+      }
+    }
+  }, weekMs);
+
+  session.followUpInterval = followUpInterval;
+  session.weeklyInterval = weeklyInterval;
+  sessions.set(chatId, session);
+
+  const lastCheck = Number(session.lastFollowUpCheck || 0);
+  if (Date.now() - lastCheck > dayMs) {
+    session.lastFollowUpCheck = Date.now();
+    sessions.set(chatId, session);
+    setTimeout(() => {
+      checkFollowUps(chatId).catch(() => {});
+    }, 5000);
+  }
+}
+
+async function sendApplicationsStatus(chatId) {
+  const session = sessions.get(chatId) || {};
+  const connected = isWsOpen(session?.ws);
+
+  if (!connected) {
+    await bot.sendMessage(
+      chatId,
+      "⚠️ Desktop not connected.\n\n" +
+      "Open Chrome with FormPilot\n" +
+      "then try /status again."
+    );
+    return;
+  }
+
+  await bot.sendMessage(chatId, "📊 Loading your applications...");
+  const data = await requestJobsFromExtension(chatId);
+
+  if (!data) {
+    await bot.sendMessage(
+      chatId,
+      "⚠️ Could not load applications.\n" +
+      "Make sure FormPilot extension\n" +
+      "is active in Chrome."
+    );
+    return;
+  }
+
+  const msg = formatApplicationStatus(data.jobs, data.stats);
+  await bot.sendMessage(chatId, msg);
+}
+
 async function applyToNextJob(chatId, session) {
   const queue = Array.isArray(session?.applyQueue) ? session.applyQueue : [];
   const index = Number(session?.applyQueueIndex || 0);
@@ -1677,6 +2027,7 @@ wss.on("connection", (ws) => {
             delete s.pendingUrl;
             sessions.set(sessionChatId, s);
           }
+          setupTrackingSchedules(sessionChatId);
           break;
         }
 
@@ -1688,6 +2039,7 @@ wss.on("connection", (ws) => {
             sessions.set(sessionChatId, { ...prev, ws });
             ws.send(JSON.stringify({ type: "RECONNECTED" }));
             console.log("[Reconnect]", sessionChatId);
+            setupTrackingSchedules(sessionChatId);
           }
           break;
         }
@@ -1915,6 +2267,28 @@ wss.on("connection", (ws) => {
           break;
         }
 
+        case "JOBS_DATA": {
+          if (!sessionChatId) break;
+          const session = sessions.get(sessionChatId) || {};
+          if (typeof session.pendingJobsRequest === "function") {
+            session.pendingJobsRequest(msg.payload);
+            session.pendingJobsRequest = null;
+            sessions.set(sessionChatId, session);
+          }
+          break;
+        }
+
+        case "JOB_STATUS_UPDATED": {
+          if (!sessionChatId) break;
+          const session = sessions.get(sessionChatId) || {};
+          if (typeof session.pendingStatusUpdate === "function") {
+            session.pendingStatusUpdate(msg.payload);
+            session.pendingStatusUpdate = null;
+            sessions.set(sessionChatId, session);
+          }
+          break;
+        }
+
         default:
           break;
       }
@@ -1928,6 +2302,14 @@ wss.on("connection", (ws) => {
     const session = sessions.get(sessionChatId);
     if (!session) return;
     session.ws = null;
+    if (session.followUpInterval) {
+      clearInterval(session.followUpInterval);
+      session.followUpInterval = null;
+    }
+    if (session.weeklyInterval) {
+      clearInterval(session.weeklyInterval);
+      session.weeklyInterval = null;
+    }
     sessions.set(sessionChatId, session);
   });
 });
@@ -1952,19 +2334,12 @@ bot.onText(/\/fill/, async (msg) => {
 
 bot.onText(/\/status/, async (msg) => {
   const chatId = String(msg.chat.id);
-  const session = sessions.get(chatId);
-  const connected = isWsOpen(session?.ws);
-  const profile = session?.profile || {};
-  const name = profile.firstName || "";
-  const email = profile.email || "";
+  await sendApplicationsStatus(chatId);
+});
 
-  const text =
-    `${connected ? "Desktop connected" : "Desktop not connected"}\n` +
-    (name ? `Name: ${name}\n` : "") +
-    (email ? `Email: ${email}\n` : "") +
-    (!connected ? "\nOpen Chrome with FormPilot" : "");
-
-  await bot.sendMessage(chatId, text);
+bot.onText(/\/apps/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  await sendApplicationsStatus(chatId);
 });
 
 bot.onText(/\/search(.*)/, async (msg) => {
@@ -2014,9 +2389,14 @@ bot.onText(/\/help/, async (msg) => {
     chatId,
     "FormPilot Commands\n\n" +
     "/fill - Fill the current form\n" +
-    "/status - Check connection\n" +
+    "/status - See all applications\n" +
     "/profile - Your profile\n" +
     "/start - Get pairing code\n\n" +
+    "📊 Tracking:\n" +
+    "/status — see all applications\n" +
+    "\"Adobe interviewing\" — update status\n" +
+    "\"Adobe rejected\" — mark rejected\n" +
+    "\"Adobe offer\" — mark offer received\n\n" +
     "Job Search:\n" +
     "/search [query] - find jobs\n" +
     "\"find python jobs SF\" - natural\n" +
@@ -2419,7 +2799,80 @@ bot.on("message", async (msg) => {
     return;
   }
 
+  if (/^followup\s+(.+)/i.test(trimmed)) {
+    const company = trimmed.replace(/^followup\s+/i, "").trim();
+    await bot.sendMessage(
+      chatId,
+      `✅ Noted! Follow-up sent for ${company}.\n` +
+      "Update status when they reply:\n" +
+      `"${company} interviewing"`
+    );
+    return;
+  }
+
+  const urlMatch = text.match(/https?:\/\/[^\s]+/);
+  const isUrl = Boolean(urlMatch);
   const jobQuery = await detectJobSearchIntent(text);
+  const statusUpdate = parseStatusUpdate(text);
+
+  if (statusUpdate && !jobQuery && !isUrl) {
+    const statusSession = sessions.get(chatId) || {};
+    if (!isWsOpen(statusSession.ws)) {
+      await bot.sendMessage(
+        chatId,
+        "⚠️ Desktop not connected.\n" +
+        "Open Chrome with FormPilot."
+      );
+      return;
+    }
+
+    const data = await requestJobsFromExtension(chatId);
+    if (!data?.jobs?.length) {
+      await bot.sendMessage(chatId, "No applications found to update.");
+      return;
+    }
+
+    const companyLower = statusUpdate.company.toLowerCase();
+    const match = data.jobs.find((job) =>
+      String(job.company || "").toLowerCase().includes(companyLower)
+    );
+
+    if (!match) {
+      await bot.sendMessage(
+        chatId,
+        `No application found for "${statusUpdate.company}".\n\n` +
+        "Type /status to see all apps."
+      );
+      return;
+    }
+
+    const update = await updateJobStatusInExtension(
+      chatId,
+      match.id,
+      statusUpdate.status
+    );
+    if (!update?.ok) {
+      await bot.sendMessage(chatId, "⚠️ Could not update status right now.");
+      return;
+    }
+
+    const emoji = {
+      interviewing: "🎯",
+      rejected: "❌",
+      offer: "🎉",
+      archived: "📦",
+      applied: "📤"
+    }[statusUpdate.status] || "✅";
+
+    await bot.sendMessage(
+      chatId,
+      `${emoji} Updated!\n\n` +
+      `${match.company} — ${match.role}\n` +
+      `Status: ${statusUpdate.status}`
+    );
+    return;
+  }
+
   if (jobQuery) {
     const cooldown = checkSearchCooldown(chatId);
     if (!cooldown.allowed) {
@@ -2449,7 +2902,6 @@ bot.on("message", async (msg) => {
     return;
   }
 
-  const urlMatch = text.match(/https?:\/\/[^\s]+/);
   if (urlMatch) {
     const url = urlMatch[0];
     if (isWsOpen(session?.ws)) {
