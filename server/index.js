@@ -39,8 +39,14 @@ app.use(express.json());
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
-const bot = new TelegramBot(
-  BOT_TOKEN, { polling: true });
+const bot = new TelegramBot(BOT_TOKEN, { 
+  polling: false 
+});
+
+bot.deleteWebHook()
+  .then(() => bot.startPolling())
+  .then(() => console.log('[Bot] Polling started'))
+  .catch(() => bot.startPolling());
 
 console.log('[Bot] Created successfully');
 
