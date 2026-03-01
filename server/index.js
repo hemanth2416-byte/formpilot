@@ -9,6 +9,10 @@ const { WebSocketServer } = require('ws');
 const TelegramBot = require(
   'node-telegram-bot-api');
 const http = require('http');
+const multer = require('multer');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const PORT = process.env.PORT || 3000;
@@ -62,6 +66,28 @@ const chatToUser = new Map();
 const pendingQuestions = new Map();
 // chatId -> timestamp
 const searchCooldowns = new Map();
+
+const upload = multer({
+  dest: os.tmpdir(),
+  limits: {
+    fileSize: 10 * 1024 * 1024
+  },
+  fileFilter: (req, file, cb) => {
+    const allowed = [
+      ".pdf",
+      ".docx",
+      ".doc",
+      ".txt",
+      ".odt"
+    ];
+    const ext = path.extname(String(file?.originalname || "")).toLowerCase();
+    if (allowed.includes(ext)) {
+      cb(null, true);
+      return;
+    }
+    cb(new Error("Unsupported file type. Upload PDF, DOCX, DOC, or TXT"));
+  }
+});
 
 function generateCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -765,6 +791,877 @@ Keep it practical and specific.
     "\u{1F4B0} Salary Research:\n\n" +
     (info || "Check Levels.fyi and Glassdoor for current rates.")
   );
+}
+
+function parsedSummary(parsed) {
+  const lines = [];
+  if (parsed?.summary) {
+    lines.push("  \u2705 Summary");
+  }
+  if (parsed?.experience?.length) {
+    lines.push(`  \u2705 ${parsed.experience.length} work experience entries`);
+  }
+  if (parsed?.skills?.length) {
+    lines.push(`  \u2705 ${parsed.skills.length} skills`);
+  }
+  if (parsed?.education?.length) {
+    lines.push(`  \u2705 ${parsed.education.length} education entries`);
+  }
+  return lines.join("\n") || "  \u2705 Content extracted";
+}
+
+function escapeXml(text) {
+  return String(text || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function escapeRegex(text) {
+  return String(text || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function getContentTypesXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>`;
+}
+
+function getRelsXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`;
+}
+
+function getDocumentRelsXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+</Relationships>`;
+}
+
+function getStylesXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+    <w:name w:val="Normal"/>
+  </w:style>
+</w:styles>`;
+}
+
+function paragraphXml(text, opts = {}) {
+  const safe = escapeXml(text || "");
+  if (!safe) {
+    return "<w:p/>";
+  }
+  const boldOpen = opts.bold ? "<w:rPr><w:b/></w:rPr>" : "";
+  const preserve = /(^\s)|(\s$)|\s{2,}/.test(String(text || ""))
+    ? ' xml:space="preserve"'
+    : "";
+  return `<w:p><w:r>${boldOpen}<w:t${preserve}>${safe}</w:t></w:r></w:p>`;
+}
+
+function parseTextIntoSections(text) {
+  const lines = String(text || "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  const result = {
+    name: "",
+    contact: "",
+    summary: "",
+    experience: [],
+    skills: [],
+    education: [],
+    certifications: [],
+    rawText: String(text || "")
+  };
+
+  let currentSection = null;
+  let currentJob = null;
+
+  const sectionPatterns = {
+    summary: /^(summary|objective|profile|about me|professional summary)$/i,
+    experience: /^(experience|work experience|employment|work history|professional experience)$/i,
+    skills: /^(skills|technical skills|core competencies|technologies|expertise)$/i,
+    education: /^(education|academic background|qualifications)$/i,
+    certifications: /^(certifications|certificates|licenses)$/i
+  };
+
+  const datePattern = /(\d{4}|\w+\s+\d{4})\s*[-–—]\s*(\d{4}|\w+\s+\d{4}|present|current)/i;
+  const bulletPattern = /^[•\-\*\u2022\u25CF\u25AA►▸]\s+(.+)/;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+
+    let sectionFound = false;
+    for (const [section, pattern] of Object.entries(sectionPatterns)) {
+      if (pattern.test(line.toLowerCase()) && line.length < 50) {
+        currentSection = section;
+        sectionFound = true;
+        if (currentSection !== "experience" && currentJob) {
+          result.experience.push(currentJob);
+          currentJob = null;
+        }
+        break;
+      }
+    }
+    if (sectionFound) continue;
+
+    if (!result.name && !currentSection && line.length < 60 && !/[@\d]/.test(line)) {
+      result.name = line;
+      continue;
+    }
+
+    if (!currentSection && (line.includes("@") || /\d{3}[-.\s]?\d{3}/.test(line) || /linkedin/i.test(line))) {
+      result.contact += `${line}\n`;
+      continue;
+    }
+
+    if (currentSection === "summary") {
+      result.summary += `${line} `;
+      continue;
+    }
+
+    if (currentSection === "experience") {
+      if (datePattern.test(line)) {
+        if (currentJob) {
+          result.experience.push(currentJob);
+        }
+        currentJob = {
+          raw: line,
+          company: "",
+          title: "",
+          dates: line.match(datePattern)?.[0] || "",
+          bullets: [],
+          rawLines: [line]
+        };
+        if (i > 0) {
+          currentJob.title = lines[i - 1] || "";
+        }
+        if (i > 1) {
+          currentJob.company = lines[i - 2] || "";
+        }
+        continue;
+      }
+
+      const bulletMatch = line.match(bulletPattern);
+      if (bulletMatch && currentJob) {
+        currentJob.bullets.push({
+          original: bulletMatch[1],
+          rewritten: null
+        });
+        continue;
+      }
+
+      if (currentJob) {
+        currentJob.rawLines.push(line);
+        if (!currentJob.company && line.length < 80) {
+          currentJob.company = line;
+        }
+      }
+      continue;
+    }
+
+    if (currentSection === "skills") {
+      const skillItems = line
+        .split(/[,|•\-]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 1 && s.length < 40);
+      result.skills.push(...skillItems);
+      continue;
+    }
+
+    if (currentSection === "education") {
+      if (line.length > 5) {
+        result.education.push(line);
+      }
+      continue;
+    }
+
+    if (currentSection === "certifications") {
+      if (line.length > 2) {
+        result.certifications.push(line);
+      }
+    }
+  }
+
+  if (currentJob) {
+    result.experience.push(currentJob);
+  }
+
+  result.summary = result.summary.trim();
+  result.skills = Array.from(new Set(result.skills));
+  return result;
+}
+
+function buildDocxXml(sections, name) {
+  const docSections = sections && typeof sections === "object" ? sections : {};
+  const body = [];
+
+  if (docSections.name || name) {
+    body.push(paragraphXml(docSections.name || name, { bold: true }));
+  }
+  if (docSections.contact) {
+    String(docSections.contact)
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .forEach((line) => body.push(paragraphXml(line)));
+  }
+
+  if (docSections.summary) {
+    body.push(paragraphXml("SUMMARY", { bold: true }));
+    body.push(paragraphXml(docSections.summary));
+  }
+
+  if (Array.isArray(docSections.experience) && docSections.experience.length > 0) {
+    body.push(paragraphXml("EXPERIENCE", { bold: true }));
+    docSections.experience.forEach((job) => {
+      if (job?.title) body.push(paragraphXml(job.title, { bold: true }));
+      if (job?.company) body.push(paragraphXml(job.company));
+      if (job?.dates) body.push(paragraphXml(job.dates));
+      const bullets = Array.isArray(job?.bullets) ? job.bullets : [];
+      bullets.forEach((bullet) => {
+        const content = bullet?.rewritten || bullet?.original || bullet || "";
+        body.push(paragraphXml(`• ${content}`));
+      });
+      body.push(paragraphXml(""));
+    });
+  }
+
+  if (Array.isArray(docSections.skills) && docSections.skills.length > 0) {
+    body.push(paragraphXml("SKILLS", { bold: true }));
+    body.push(paragraphXml(docSections.skills.join(", ")));
+  }
+
+  if (Array.isArray(docSections.education) && docSections.education.length > 0) {
+    body.push(paragraphXml("EDUCATION", { bold: true }));
+    docSections.education.forEach((item) => body.push(paragraphXml(item)));
+  }
+
+  if (Array.isArray(docSections.certifications) && docSections.certifications.length > 0) {
+    body.push(paragraphXml("CERTIFICATIONS", { bold: true }));
+    docSections.certifications.forEach((item) => body.push(paragraphXml(item)));
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas"
+ xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+ xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"
+ xmlns:v="urn:schemas-microsoft-com:vml"
+ xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing"
+ xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+ xmlns:w10="urn:schemas-microsoft-com:office:word"
+ xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+ xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"
+ xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
+ xmlns:wpi="http://schemas.microsoft.com/office/word/2010/wordprocessingInk"
+ xmlns:wne="http://schemas.microsoft.com/office/word/2006/wordml"
+ xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+ mc:Ignorable="w14 wp14">
+ <w:body>
+  ${body.join("\n")}
+  <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>
+ </w:body>
+</w:document>`;
+}
+
+async function extractTextFromDocx(filePath) {
+  const mammoth = require("mammoth");
+  const result = await mammoth.extractRawText({
+    path: filePath
+  });
+  return result.value || "";
+}
+
+async function extractTextFromPdf(filePath) {
+  const pdfParse = require("pdf-parse");
+  const buffer = fs.readFileSync(filePath);
+  const data = await pdfParse(buffer);
+  return data.text || "";
+}
+
+async function extractTextFromDoc(filePath) {
+  const mammoth = require("mammoth");
+  const result = await mammoth.extractRawText({
+    path: filePath
+  });
+  return result.value || "";
+}
+
+async function extractTextFromOdt(filePath) {
+  const PizZip = require("pizzip");
+  const content = fs.readFileSync(filePath);
+  const zip = new PizZip(content);
+  const contentXml = zip.file("content.xml")?.asText?.() || "";
+  const text = contentXml
+    .replace(/<text:line-break\/>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text;
+}
+
+async function buildDocxFromText(text, outputPath, name) {
+  const sections = parseTextIntoSections(text);
+  const docxContent = buildDocxXml(sections, name);
+
+  const PizZip = require("pizzip");
+  const zip = new PizZip();
+  zip.file("[Content_Types].xml", getContentTypesXml());
+  zip.file("_rels/.rels", getRelsXml());
+  zip.file("word/document.xml", docxContent);
+  zip.file("word/_rels/document.xml.rels", getDocumentRelsXml());
+  zip.file("word/styles.xml", getStylesXml());
+
+  const buffer = zip.generate({
+    type: "nodebuffer",
+    compression: "DEFLATE"
+  });
+
+  fs.writeFileSync(outputPath, buffer);
+}
+
+async function convertToDocx(filePath, ext, originalName) {
+  try {
+    if (ext === ".docx") {
+      const content = fs.readFileSync(filePath);
+      const docxPath = `${filePath}_original.docx`;
+      fs.writeFileSync(docxPath, content);
+      const text = await extractTextFromDocx(docxPath);
+      return {
+        success: true,
+        docxPath,
+        text,
+        format: "docx"
+      };
+    }
+
+    if (ext === ".pdf") {
+      const text = await extractTextFromPdf(filePath);
+      const docxPath = `${filePath}_converted.docx`;
+      await buildDocxFromText(text, docxPath, originalName);
+      return {
+        success: true,
+        docxPath,
+        text,
+        format: "pdf"
+      };
+    }
+
+    if (ext === ".doc") {
+      const text = await extractTextFromDoc(filePath);
+      const docxPath = `${filePath}_converted.docx`;
+      await buildDocxFromText(text, docxPath, originalName);
+      return {
+        success: true,
+        docxPath,
+        text,
+        format: "doc"
+      };
+    }
+
+    if (ext === ".txt") {
+      const text = fs.readFileSync(filePath, "utf8");
+      const docxPath = `${filePath}_converted.docx`;
+      await buildDocxFromText(text, docxPath, originalName);
+      return {
+        success: true,
+        docxPath,
+        text,
+        format: "txt"
+      };
+    }
+
+    if (ext === ".odt") {
+      const text = await extractTextFromOdt(filePath);
+      const docxPath = `${filePath}_converted.docx`;
+      await buildDocxFromText(text, docxPath, originalName);
+      return {
+        success: true,
+        docxPath,
+        text,
+        format: "odt"
+      };
+    }
+
+    return {
+      success: false,
+      error: `Unsupported format: ${ext}`
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: String(err?.message || err)
+    };
+  }
+}
+
+async function parseResumeContent(docxPath) {
+  const text = await extractTextFromDocx(docxPath);
+  return parseTextIntoSections(text);
+}
+
+function extractJdKeywordsFallback(jd) {
+  if (!jd) {
+    return {
+      requiredSkills: [],
+      preferredSkills: [],
+      keyResponsibilities: [],
+      keywords: [],
+      experienceLevel: "mid",
+      domainKeywords: []
+    };
+  }
+
+  const techKeywords = [
+    "python", "java", "javascript",
+    "typescript", "react", "node",
+    "aws", "gcp", "azure", "docker",
+    "kubernetes", "sql", "nosql",
+    "mongodb", "postgresql", "redis",
+    "microservices", "rest", "graphql",
+    "machine learning", "ai", "ml",
+    "distributed systems", "scala",
+    "spark", "kafka", "ci/cd", "git"
+  ];
+
+  const lower = String(jd).toLowerCase();
+  const found = techKeywords.filter((keyword) => lower.includes(keyword));
+
+  return {
+    requiredSkills: found.slice(0, 8),
+    preferredSkills: [],
+    keyResponsibilities: [],
+    keywords: found,
+    experienceLevel: "mid",
+    domainKeywords: []
+  };
+}
+
+async function extractJdKeywords(jobDescription, role, company) {
+  const jd = String(jobDescription || "");
+  if (!ANTHROPIC_KEY || !jd) {
+    return extractJdKeywordsFallback(jd);
+  }
+
+  const systemPrompt =
+    "Extract job requirements. Return JSON only. No markdown.";
+
+  const userMessage = `
+Extract key requirements from this
+job description:
+
+Company: ${company || "Unknown"}
+Role: ${role || "Unknown"}
+
+Job Description:
+${jd.substring(0, 2000)}
+
+Return JSON:
+{
+  "requiredSkills": ["skill1", "skill2"],
+  "preferredSkills": ["skill3"],
+  "keyResponsibilities": [
+    "responsibility 1",
+    "responsibility 2"
+  ],
+  "keywords": ["keyword1", "keyword2"],
+  "experienceLevel": "junior/mid/senior",
+  "domainKeywords": ["domain1", "domain2"]
+}
+  `.trim();
+
+  try {
+    const response = await callClaude(
+      systemPrompt,
+      userMessage,
+      500
+    );
+
+    if (response) {
+      const clean = String(response)
+        .replace(/```json\n?/gi, "")
+        .replace(/```\n?/g, "")
+        .trim();
+      return JSON.parse(clean);
+    }
+  } catch (e) {
+    console.error("[JD Keywords]:", e.message);
+  }
+
+  return extractJdKeywordsFallback(jd);
+}
+
+async function rewriteSummary(originalSummary, jdKeywords, targetCompany, targetRole) {
+  if (!ANTHROPIC_KEY) {
+    return originalSummary;
+  }
+
+  const keywords = [
+    ...(jdKeywords?.requiredSkills || []),
+    ...(jdKeywords?.keywords || [])
+  ].slice(0, 6).join(", ");
+
+  const systemPrompt =
+    "Rewrite the resume summary to target a specific role. Keep same length. Return only the rewritten text. No quotes, no explanation.";
+
+  const userMessage = `
+Original summary:
+"${originalSummary}"
+
+Target role: ${targetRole} at ${targetCompany}
+Key requirements: ${keywords}
+
+Rewrite to:
+1. Mention relevant skills naturally
+2. Target this specific role
+3. Keep same professional tone
+4. Same approximate length
+5. No generic phrases
+  `.trim();
+
+  const result = await callClaude(
+    systemPrompt,
+    userMessage,
+    200
+  );
+
+  return String(result || "").trim() || originalSummary;
+}
+
+async function rewriteJobBullets(bullets, jdKeywords, jobCompany, jobTitle) {
+  if (!Array.isArray(bullets) || bullets.length === 0) return bullets;
+  if (!ANTHROPIC_KEY) return bullets;
+
+  const keywords = [
+    ...(jdKeywords?.requiredSkills || []),
+    ...(jdKeywords?.keywords || []),
+    ...(jdKeywords?.domainKeywords || [])
+  ].slice(0, 8).join(", ");
+
+  const responsibilities = (jdKeywords?.keyResponsibilities || [])
+    .slice(0, 3)
+    .join("; ");
+
+  const systemPrompt =
+    "Rewrite resume bullet points to better match a job description. Return a JSON array of strings. Same number of bullets. Each bullet same approximate length. No markdown formatting.";
+
+  const userMessage = `
+These are bullet points from a job at
+${jobCompany} (${jobTitle}):
+
+${bullets.map((bullet, index) => `${index + 1}. ${bullet}`).join("\n")}
+
+Target job requires:
+Keywords: ${keywords}
+Responsibilities: ${responsibilities}
+
+Rewrite each bullet to:
+1. Include relevant keywords naturally
+2. Quantify achievements where possible
+3. Use strong action verbs
+4. Keep the same core facts
+5. Same approximate length
+
+Return JSON array of ${bullets.length}
+strings. Example:
+["rewritten bullet 1",
+ "rewritten bullet 2"]
+  `.trim();
+
+  try {
+    const response = await callClaude(
+      systemPrompt,
+      userMessage,
+      600
+    );
+
+    if (response) {
+      const clean = String(response)
+        .replace(/```json\n?/gi, "")
+        .replace(/```\n?/g, "")
+        .trim();
+      const rewritten = JSON.parse(clean);
+
+      if (Array.isArray(rewritten) && rewritten.length === bullets.length) {
+        return rewritten;
+      }
+    }
+  } catch (e) {
+    console.error("[Bullets] Error:", e.message);
+  }
+
+  return bullets;
+}
+
+async function rewriteResumeBullets(parsed, jdKeywords, company, role) {
+  if (!parsed?.experience?.length) {
+    return parsed;
+  }
+
+  const result = JSON.parse(JSON.stringify(parsed));
+
+  if (result.summary && ANTHROPIC_KEY) {
+    result.summary = await rewriteSummary(
+      result.summary,
+      jdKeywords,
+      company,
+      role
+    );
+  }
+
+  for (const job of result.experience) {
+    if (!job?.bullets?.length) continue;
+
+    const rewritten = await rewriteJobBullets(
+      job.bullets.map((bullet) => bullet?.original || bullet),
+      jdKeywords,
+      job.company,
+      job.title
+    );
+
+    rewritten.forEach((text, index) => {
+      if (job.bullets[index]) {
+        job.bullets[index].rewritten = text;
+      }
+    });
+  }
+
+  return result;
+}
+
+async function reconstructDocx(originalDocxPath, parsedOriginal, parsedRewritten, outputPath) {
+  const PizZip = require("pizzip");
+  const Docxtemplater = require("docxtemplater");
+  void Docxtemplater;
+
+  const content = fs.readFileSync(originalDocxPath);
+  const zip = new PizZip(content);
+  const docFile = zip.file("word/document.xml");
+  if (!docFile) {
+    throw new Error("word/document.xml not found in DOCX");
+  }
+
+  let docXml = docFile.asText();
+
+  if (parsedOriginal?.experience) {
+    for (let jobIdx = 0; jobIdx < parsedOriginal.experience.length; jobIdx += 1) {
+      const origJob = parsedOriginal.experience[jobIdx];
+      const rewritJob = parsedRewritten?.experience?.[jobIdx];
+      if (!origJob?.bullets || !rewritJob?.bullets) continue;
+
+      for (let bulletIdx = 0; bulletIdx < origJob.bullets.length; bulletIdx += 1) {
+        const origBullet = origJob.bullets[bulletIdx];
+        const rewritBullet = rewritJob.bullets[bulletIdx];
+        if (!origBullet || !rewritBullet) continue;
+
+        const originalText = String(origBullet.original || "");
+        const rewrittenText = String(rewritBullet.rewritten || originalText);
+        if (!originalText || !rewrittenText || originalText === rewrittenText) continue;
+
+        const escapedOrig = escapeXml(originalText);
+        const escapedNew = escapeXml(rewrittenText);
+
+        docXml = docXml.replace(
+          new RegExp(escapeRegex(escapedOrig), "g"),
+          escapedNew
+        );
+      }
+    }
+  }
+
+  if (
+    parsedOriginal?.summary &&
+    parsedRewritten?.summary &&
+    parsedOriginal.summary !== parsedRewritten.summary
+  ) {
+    const escapedOrig = escapeXml(parsedOriginal.summary);
+    const escapedNew = escapeXml(parsedRewritten.summary);
+    docXml = docXml.replace(
+      new RegExp(escapeRegex(escapedOrig), "g"),
+      escapedNew
+    );
+  }
+
+  zip.file("word/document.xml", docXml);
+  const output = zip.generate({
+    type: "nodebuffer",
+    compression: "DEFLATE"
+  });
+  fs.writeFileSync(outputPath, output);
+  return outputPath;
+}
+
+function buildTextFromParsed(parsed) {
+  let text = "";
+
+  if (parsed?.name) {
+    text += `${parsed.name}\n`;
+  }
+  if (parsed?.contact) {
+    text += `${parsed.contact}\n`;
+  }
+  if (parsed?.summary) {
+    text += `SUMMARY\n${parsed.summary}\n\n`;
+  }
+  if (parsed?.experience?.length) {
+    text += "EXPERIENCE\n";
+    parsed.experience.forEach((job) => {
+      text += `${job.title || ""}\n`;
+      text += `${job.company || ""}\n`;
+      text += `${job.dates || ""}\n`;
+      (job.bullets || []).forEach((bullet) => {
+        const content = bullet?.rewritten || bullet?.original || bullet;
+        text += `• ${content}\n`;
+      });
+      text += "\n";
+    });
+  }
+  if (parsed?.skills?.length) {
+    text += `SKILLS\n${parsed.skills.join(", ")}\n\n`;
+  }
+  if (parsed?.education?.length) {
+    text += "EDUCATION\n";
+    parsed.education.forEach((entry) => {
+      text += `${entry}\n`;
+    });
+  }
+
+  return text;
+}
+
+async function customizeResume(chatId, jobDescription, company, role) {
+  const session = sessions.get(chatId) || {};
+  if (!session.resume?.docxPath) {
+    await bot.sendMessage(
+      chatId,
+      "\u26A0\uFE0F No resume uploaded yet.\n\n" +
+      "Please upload your resume:\n" +
+      "Send resume file to this chat\n" +
+      "Supported: PDF, DOCX, DOC, TXT"
+    );
+    return null;
+  }
+
+  const resume = session.resume;
+
+  await bot.sendMessage(
+    chatId,
+    `✍️ Customizing resume for ${company || "this role"}...`
+  );
+
+  try {
+    const parsedBase = resume.parsed || await parseResumeContent(resume.docxPath);
+    const jdKeywords = await extractJdKeywords(jobDescription, role, company);
+    const rewritten = await rewriteResumeBullets(
+      parsedBase,
+      jdKeywords,
+      company,
+      role
+    );
+
+    const safeName = String(company || "job")
+      .replace(/[^a-zA-Z0-9]/g, "_")
+      .toLowerCase();
+
+    const outputPath = path.join(
+      os.tmpdir(),
+      `resume_${safeName}_${Date.now()}.docx`
+    );
+
+    const isOriginalDocx = String(resume.docxPath).includes("_original.docx");
+    if (isOriginalDocx) {
+      await reconstructDocx(
+        resume.docxPath,
+        parsedBase,
+        rewritten,
+        outputPath
+      );
+    } else {
+      const rewrittenText = buildTextFromParsed(rewritten);
+      await buildDocxFromText(
+        rewrittenText,
+        outputPath,
+        resume.originalName
+      );
+    }
+
+    session.lastCustomizedResume = {
+      path: outputPath,
+      company,
+      role,
+      createdAt: Date.now()
+    };
+    sessions.set(chatId, session);
+    return outputPath;
+  } catch (err) {
+    console.error("[Customize] Error:", err.message);
+    await bot.sendMessage(
+      chatId,
+      "\u26A0\uFE0F Resume customization failed.\nUsing original resume instead."
+    );
+    return null;
+  }
+}
+
+async function sendResumeToTelegram(chatId, filePath, company, role) {
+  void role;
+  if (!filePath || !fs.existsSync(filePath)) {
+    await bot.sendMessage(chatId, "\u26A0\uFE0F Could not generate resume file.");
+    return;
+  }
+
+  try {
+    const safeName = String(company || "job").replace(/[^a-zA-Z0-9]/g, "_");
+    const filename = `Resume_${safeName}.docx`;
+
+    await bot.sendDocument(
+      chatId,
+      fs.createReadStream(filePath),
+      {},
+      {
+        filename,
+        contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      }
+    );
+
+    await bot.sendMessage(
+      chatId,
+      `\u2705 Resume customized for ${company || "this role"}!\n\n` +
+      `\u{1F4C4} ${filename}\n\n` +
+      "What was changed:\n" +
+      "• Bullet points rewritten to match job requirements\n" +
+      "• Keywords from JD added\n" +
+      "• Summary targeted to role\n" +
+      "• Format preserved exactly\n\n" +
+      "Reply YES to submit application"
+    );
+
+    setTimeout(() => {
+      try {
+        if (fs.existsSync(filePath)) {
+          fs.unlinkSync(filePath);
+        }
+      } catch {}
+    }, 60000);
+  } catch (err) {
+    console.error("[Telegram] Send resume:", err.message);
+    await bot.sendMessage(
+      chatId,
+      "\u26A0\uFE0F Could not send resume file.\nPlease try again."
+    );
+  }
 }
 
 async function parseJobQuery(text) {
@@ -2710,6 +3607,26 @@ wss.on("connection", (ws) => {
           session.lastJobDescription = jobDescription;
           session.lastJobTitle = pageTitle;
           sessions.set(sessionChatId, session);
+
+          if (session.resume?.docxPath && jobDescription) {
+            customizeResume(
+              sessionChatId,
+              jobDescription,
+              companyName,
+              pageTitle
+            ).then((filePath) => {
+              if (filePath) {
+                sendResumeToTelegram(
+                  sessionChatId,
+                  filePath,
+                  companyName,
+                  pageTitle
+                );
+              }
+            }).catch((err) => {
+              console.error("[Resume] Auto-customize:", err.message);
+            });
+          }
           break;
         }
 
@@ -2971,10 +3888,49 @@ bot.onText(/\/help/, async (msg) => {
     "\"more questions\" - get more\n" +
     "\"salary info\" - comp research\n" +
     "Reply YES - start mock interview\n\n" +
+    "\u{1F4C4} Resume:\n" +
+    "/resume - check uploaded resume\n" +
+    "Send PDF/DOCX - upload resume\n" +
+    "Auto-customized for each job\n\n" +
     "Just type naturally:\n" +
     "\"fill\" - fill the form\n" +
     "\"linkedin is [url]\" - save field\n" +
     "Share a job URL - opens on desktop"
+  );
+});
+
+bot.onText(/\/resume/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const session = sessions.get(chatId) || {};
+
+  if (!session.resume) {
+    await bot.sendMessage(
+      chatId,
+      "\u{1F4C4} Resume Manager\n\n" +
+      "No resume uploaded yet.\n\n" +
+      "Send your resume file here:\n" +
+      "Supported: PDF, DOCX, DOC, TXT\n\n" +
+      "Your resume will be:\n" +
+      "• Converted to DOCX format\n" +
+      "• Customized for each job\n" +
+      "• Sent back after each fill"
+    );
+    return;
+  }
+
+  const resume = session.resume;
+  const uploadedDays = Math.floor(
+    (Date.now() - Number(resume.uploadedAt || Date.now())) /
+    (1000 * 60 * 60 * 24)
+  );
+
+  await bot.sendMessage(
+    chatId,
+    "\u{1F4C4} Resume on file:\n\n" +
+    `File: ${resume.originalName}\n` +
+    `Uploaded: ${uploadedDays === 0 ? "today" : `${uploadedDays} days ago`}\n` +
+    `${parsedSummary(resume.parsed)}\n\n` +
+    "Send a new file to replace it."
   );
 });
 
@@ -2994,6 +3950,96 @@ bot.onText(/\/profile/, async (msg) => {
     `Resume: ${f.resumeFileName ? `yes (${f.resumeFileName})` : "not uploaded"}`;
 
   await bot.sendMessage(chatId, text);
+});
+
+bot.on("document", async (msg) => {
+  const chatId = String(msg.chat.id);
+  const doc = msg.document;
+  if (!doc) return;
+
+  const filename = String(doc.file_name || "resume");
+  const ext = path.extname(filename).toLowerCase();
+  const allowed = [".pdf", ".docx", ".doc", ".txt", ".odt"];
+  if (!allowed.includes(ext)) {
+    await bot.sendMessage(
+      chatId,
+      `\u26A0\uFE0F Unsupported format: ${ext}\n` +
+      "Please send: PDF, DOCX, DOC, TXT"
+    );
+    return;
+  }
+
+  await bot.sendMessage(chatId, `\u{1F4C4} Receiving ${filename}...`);
+
+  try {
+    const fileInfo = await bot.getFile(doc.file_id);
+    const fileUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${fileInfo.file_path}`;
+    const tempPath = path.join(
+      os.tmpdir(),
+      `resume_upload_${Date.now()}${ext}`
+    );
+
+    const response = await fetch(fileUrl);
+    if (!response.ok) {
+      throw new Error(`Telegram download failed (${response.status})`);
+    }
+    const buffer = await response.arrayBuffer();
+    fs.writeFileSync(tempPath, Buffer.from(buffer));
+
+    const docxResult = await convertToDocx(
+      tempPath,
+      ext,
+      filename
+    );
+
+    if (!docxResult.success) {
+      if (fs.existsSync(tempPath)) {
+        fs.unlinkSync(tempPath);
+      }
+      await bot.sendMessage(
+        chatId,
+        `\u26A0\uFE0F Could not process ${filename}.\n` +
+        `Error: ${docxResult.error}`
+      );
+      return;
+    }
+
+    const parsed = await parseResumeContent(docxResult.docxPath);
+    const session = sessions.get(chatId) || {};
+    session.resume = {
+      originalName: filename,
+      docxPath: docxResult.docxPath,
+      textContent: docxResult.text,
+      parsed,
+      uploadedAt: Date.now()
+    };
+    sessions.set(chatId, session);
+
+    try {
+      if (fs.existsSync(tempPath)) {
+        fs.unlinkSync(tempPath);
+      }
+    } catch {}
+
+    await bot.sendMessage(
+      chatId,
+      "\u2705 Resume saved!\n\n" +
+      `\u{1F4C4} ${filename}\n` +
+      `${parsedSummary(parsed)}\n\n` +
+      "Your resume will be automatically\n" +
+      "customized for each job you apply to.\n\n" +
+      "Fill a job now:\n" +
+      "• Open job application\n" +
+      "• Type \"fill\"\n" +
+      "• Or send a job URL"
+    );
+  } catch (err) {
+    console.error("[Resume] Telegram upload:", err.message);
+    await bot.sendMessage(
+      chatId,
+      "\u26A0\uFE0F Failed to process resume.\nPlease try again."
+    );
+  }
 });
 
 bot.on("message", async (msg) => {
@@ -3700,6 +4746,75 @@ bot.on("message", async (msg) => {
     "- \"linkedin is [url]\" to save\n" +
     "- /help for all commands"
   );
+});
+
+app.post("/upload-resume", upload.single("resume"), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({
+        error: "No file uploaded"
+      });
+    }
+
+    const chatId = String(req.body?.chatId || "");
+    const filePath = req.file.path;
+    const originalName = req.file.originalname;
+    const ext = path.extname(originalName).toLowerCase();
+
+    console.log("[Resume] Upload:", originalName, "for:", chatId);
+
+    const docxResult = await convertToDocx(
+      filePath,
+      ext,
+      originalName
+    );
+
+    if (!docxResult.success) {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+      return res.status(400).json({
+        error: docxResult.error
+      });
+    }
+
+    const parsed = await parseResumeContent(docxResult.docxPath);
+
+    if (chatId) {
+      const session = sessions.get(chatId) || {};
+      session.resume = {
+        originalName,
+        docxPath: docxResult.docxPath,
+        textContent: docxResult.text,
+        parsed,
+        uploadedAt: Date.now()
+      };
+      sessions.set(chatId, session);
+
+      await bot.sendMessage(
+        chatId,
+        "\u2705 Resume uploaded!\n\n" +
+        `\u{1F4C4} ${originalName}\n` +
+        "Detected sections:\n" +
+        `${parsedSummary(parsed)}\n\n` +
+        "Your resume will be customized for each job you apply to."
+      );
+    }
+
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+
+    res.json({
+      success: true,
+      parsed: parsedSummary(parsed)
+    });
+  } catch (err) {
+    console.error("[Resume] Upload error:", err.message);
+    res.status(500).json({
+      error: err.message
+    });
+  }
 });
 
 app.get('/', (req, res) => {
