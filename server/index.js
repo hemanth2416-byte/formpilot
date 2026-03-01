@@ -393,6 +393,380 @@ async function detectJobSearchIntent(text) {
   return parseJobQuery(text);
 }
 
+function detectInterviewIntent(text) {
+  const input = String(text || "").trim();
+  const patterns = [
+    /interview\s+(?:at|with|for)\s+([A-Za-z0-9\s&.]+?)(?:\s+tomorrow|\s+today|\s+on|\s+next|\s*$)/i,
+    /(?:got|have|scheduled)\s+(?:an?\s+)?interview\s+(?:at|with|for)\s+([A-Za-z0-9\s&.]+)/i,
+    /prep(?:are)?\s+(?:for\s+)?(?:interview\s+)?(?:at|with|for)\s+([A-Za-z0-9\s&.]+)/i,
+    /([A-Za-z0-9\s&.]+)\s+interview\s+(?:tomorrow|today|prep)/i,
+    /interview\s+prep\s+([A-Za-z0-9\s&.]+)/i
+  ];
+
+  for (const pattern of patterns) {
+    const match = input.match(pattern);
+    if (match?.[1]) {
+      const company = String(match[1])
+        .trim()
+        .replace(/\s+/g, " ")
+        .replace(/\binterview\b$/i, "")
+        .replace(/\bprep\b$/i, "")
+        .trim()
+        .slice(0, 60);
+      if (company.length > 1) {
+        return {
+          company,
+          raw: input
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+function getCompanyInfoFallback(name) {
+  return {
+    name,
+    description: "Technology company",
+    size: "unknown",
+    industry: "Technology",
+    knownFor: [],
+    techStack: [],
+    culture: "",
+    recentNews: "",
+    interviewStyle: "mixed",
+    glassdoorRating: null,
+    tips: [
+      "Research their products before the interview",
+      "Prepare STAR format stories",
+      "Have questions ready to ask"
+    ]
+  };
+}
+
+async function getCompanyInfo(companyName) {
+  if (!ANTHROPIC_KEY) {
+    return getCompanyInfoFallback(companyName);
+  }
+
+  const systemPrompt =
+    "You are a company research assistant. Return JSON only. No markdown, no explanation.";
+
+  const userMessage = `
+Research this company for a job
+interview candidate:
+Company: "${companyName}"
+
+Return JSON:
+{
+  "name": "full company name",
+  "description": "1 sentence what they do",
+  "size": "startup/mid/large/enterprise",
+  "industry": "industry name",
+  "knownFor": ["product1", "product2"],
+  "techStack": ["tech1", "tech2", "tech3"],
+  "culture": "1 sentence about culture",
+  "recentNews": "1 recent notable thing",
+  "interviewStyle": "technical/behavioral/mixed",
+  "glassdoorRating": "if known, else null",
+  "tips": ["tip1", "tip2"]
+}
+  `.trim();
+
+  try {
+    const response = await callClaude(
+      systemPrompt,
+      userMessage,
+      500
+    );
+
+    if (response) {
+      const clean = String(response)
+        .replace(/```json\n?/gi, "")
+        .replace(/```\n?/g, "")
+        .trim();
+      return JSON.parse(clean);
+    }
+  } catch (e) {
+    console.error("[CompanyInfo] Error:", e.message);
+  }
+
+  return getCompanyInfoFallback(companyName);
+}
+
+function getDefaultQuestions(company, role, style) {
+  const interviewStyle = String(style || "mixed").toLowerCase();
+  const question3 = interviewStyle === "behavioral"
+    ? "Tell me about a time you influenced a technical decision without authority."
+    : "What is your experience with system design and scalability?";
+
+  return [
+    {
+      type: "behavioral",
+      question: `Tell me about yourself and why you want to work at ${company}.`,
+      why: "Standard opener at most companies",
+      tip: "Keep to 2 minutes. End with why this role excites you.",
+      framework: null
+    },
+    {
+      type: "behavioral",
+      question: "Tell me about a time you handled a difficult technical challenge.",
+      why: "Tests problem-solving approach",
+      tip: "Use STAR format. Focus on your specific contribution.",
+      framework: "STAR"
+    },
+    {
+      type: interviewStyle === "behavioral" ? "situational" : "technical",
+      question: question3,
+      why: "Tests technical depth",
+      tip: "Mention specific scale numbers from your experience.",
+      framework: null
+    },
+    {
+      type: "cultural",
+      question: `What do you know about ${company} and why do you want to join us?`,
+      why: "Tests company research",
+      tip: `Research ${company}'s products, mission, and recent news before the interview.`,
+      framework: null
+    },
+    {
+      type: "situational",
+      question: "Where do you see yourself in 5 years?",
+      why: "Tests ambition and fit",
+      tip: "Align your goals with the company's growth areas.",
+      framework: null
+    }
+  ];
+}
+
+function normalizeInterviewQuestions(items, companyName, role, style) {
+  const fallback = getDefaultQuestions(companyName, role, style);
+  if (!Array.isArray(items) || items.length === 0) {
+    return fallback;
+  }
+
+  const normalized = items
+    .slice(0, 10)
+    .map((item) => ({
+      type: String(item?.type || "technical").trim().toLowerCase(),
+      question: String(item?.question || "").trim(),
+      why: String(item?.why || "").trim(),
+      tip: String(item?.tip || "").trim(),
+      framework: item?.framework ? String(item.framework).trim() : null
+    }))
+    .filter((q) => q.question.length > 0);
+
+  return normalized.length > 0 ? normalized : fallback;
+}
+
+async function generateInterviewQuestions(
+  companyName,
+  role,
+  companyInfo,
+  profile,
+  count = 5
+) {
+  const profileObj = profile && typeof profile === "object" ? profile : {};
+  const name = [
+    profileObj.firstName,
+    profileObj.lastName
+  ].filter(Boolean).join(" ") || "you";
+
+  const recentWork = Array.isArray(profileObj.workExperience) &&
+    profileObj.workExperience.length > 0
+    ? profileObj.workExperience[0]
+    : null;
+
+  const education = Array.isArray(profileObj.education) &&
+    profileObj.education.length > 0
+    ? profileObj.education[0]
+    : null;
+
+  const skills = Array.isArray(profileObj.skills)
+    ? profileObj.skills.join(", ")
+    : (profileObj.skills || "");
+
+  if (!ANTHROPIC_KEY) {
+    return getDefaultQuestions(
+      companyName,
+      role,
+      companyInfo?.interviewStyle
+    );
+  }
+
+  const systemPrompt =
+    "You generate targeted interview prep questions with personalized coaching tips. Return JSON only.";
+
+  const userMessage = `
+Generate ${count} interview questions
+for this candidate:
+
+Company: ${companyName}
+Role: ${role || "Software Engineer"}
+Interview style: ${companyInfo?.interviewStyle || "mixed"}
+Tech stack: ${(companyInfo?.techStack || []).join(", ") || "unknown"}
+
+Candidate profile:
+Name: ${name}
+Skills: ${skills}
+Recent role: ${recentWork
+    ? `${recentWork.title || "Role"} at ${recentWork.company || "Company"}`
+    : "not provided"}
+Education: ${education
+    ? `${education.degree || "Degree"} from ${education.school || "School"}`
+    : "not provided"}
+
+Return JSON array:
+[
+  {
+    "type": "system_design|behavioral|technical|cultural|situational",
+    "question": "exact interview question",
+    "why": "why they likely ask this",
+    "tip": "personalized coaching tip for THIS candidate",
+    "framework": "STAR|explain-solve-reflect|null"
+  }
+]
+
+Mix question types appropriately.
+Make tips SPECIFIC to their experience.
+  `.trim();
+
+  try {
+    const response = await callClaude(
+      systemPrompt,
+      userMessage,
+      1000
+    );
+
+    if (response) {
+      const clean = String(response)
+        .replace(/```json\n?/gi, "")
+        .replace(/```\n?/g, "")
+        .trim();
+      const parsed = JSON.parse(clean);
+      return normalizeInterviewQuestions(
+        parsed,
+        companyName,
+        role,
+        companyInfo?.interviewStyle
+      );
+    }
+  } catch (e) {
+    console.error("[Questions] Error:", e.message);
+  }
+
+  return getDefaultQuestions(
+    companyName,
+    role,
+    companyInfo?.interviewStyle
+  );
+}
+
+function formatInterviewPrep(companyName, role, companyInfo, questions) {
+  const typeEmoji = {
+    system_design: "\u{1F3D7}",
+    behavioral: "\u{1F4AC}",
+    technical: "\u{1F4BB}",
+    cultural: "\u{1F3E2}",
+    situational: "\u{1F3AF}"
+  };
+
+  let msg = `\u{1F3AF} Interview Prep: ${companyName}\n`;
+  if (role) {
+    msg += `Role: ${role}\n`;
+  }
+  msg += "\n";
+
+  if (companyInfo?.description) {
+    msg += `\u{1F4CC} About ${companyName}:\n`;
+    msg += `${companyInfo.description}\n`;
+
+    if (companyInfo.knownFor?.length) {
+      msg += `Known for: ${companyInfo.knownFor.slice(0, 3).join(", ")}\n`;
+    }
+
+    if (companyInfo.techStack?.length) {
+      msg += `Tech: ${companyInfo.techStack.slice(0, 4).join(", ")}\n`;
+    }
+
+    if (companyInfo.interviewStyle) {
+      msg += `Interview style: ${companyInfo.interviewStyle}\n`;
+    }
+    msg += "\n";
+  }
+
+  msg += `\u{1F525} Top ${questions.length} likely questions:\n\n`;
+
+  questions.forEach((q, i) => {
+    const emoji = typeEmoji[q.type] || "\u2753";
+    msg +=
+      `${i + 1}. ${emoji} ${String(q.type || "question").toUpperCase().replace(/_/g, " ")}\n` +
+      `"${q.question}"\n\n` +
+      `\u{1F4A1} ${q.tip || "Practice a concise, specific answer."}\n\n`;
+  });
+
+  if (companyInfo?.tips?.length) {
+    msg += `\u2705 Tips for ${companyName}:\n`;
+    companyInfo.tips.forEach((tip) => {
+      msg += `- ${tip}\n`;
+    });
+    msg += "\n";
+  }
+
+  msg +=
+    "Reply:\n" +
+    "- YES - start mock interview\n" +
+    "- \"more questions\" - 5 more\n" +
+    "- \"salary info\" - comp data\n" +
+    `- "about ${companyName}" - more company info`;
+
+  return msg;
+}
+
+async function getSalaryInfo(role, company, location) {
+  if (!ANTHROPIC_KEY) {
+    return (
+      "\u{1F4B0} Salary Research\n\n" +
+      `For ${role} at ${company}:\n` +
+      "Check Levels.fyi, Glassdoor,\n" +
+      "and LinkedIn Salary for\n" +
+      "current market rates.\n\n" +
+      "Tip: Always negotiate -\n" +
+      "first offer is rarely the best."
+    );
+  }
+
+  const systemPrompt =
+    "You provide salary research. Be specific with ranges. Keep response under 150 words.";
+
+  const userMessage = `
+Salary info for:
+Role: ${role}
+Company: ${company}
+Location: ${location || "US"}
+
+Provide:
+1. Typical range at this company
+2. Market rate for this role/location
+3. Negotiation tip
+4. What to say if asked expected salary
+
+Keep it practical and specific.
+  `.trim();
+
+  const info = await callClaude(
+    systemPrompt,
+    userMessage,
+    300
+  );
+
+  return (
+    "\u{1F4B0} Salary Research:\n\n" +
+    (info || "Check Levels.fyi and Glassdoor for current rates.")
+  );
+}
+
 async function parseJobQuery(text) {
   if (ANTHROPIC_KEY) {
     const systemPrompt =
@@ -1237,6 +1611,173 @@ async function sendApplicationsStatus(chatId) {
 
   const msg = formatApplicationStatus(data.jobs, data.stats);
   await bot.sendMessage(chatId, msg);
+}
+
+async function getRecentApplicationForCompany(chatId, companyName) {
+  const session = sessions.get(chatId) || {};
+  if (!isWsOpen(session.ws)) {
+    return null;
+  }
+
+  try {
+    const data = await requestJobsFromExtension(chatId);
+    if (!data?.jobs?.length) return null;
+
+    const lower = String(companyName || "").toLowerCase();
+    return data.jobs.find((job) =>
+      String(job.company || "").toLowerCase().includes(lower)
+    ) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function askMockQuestion(chatId, session) {
+  const prep = session?.interviewPrep;
+  if (!prep) return;
+
+  const questions = Array.isArray(prep.questions) ? prep.questions : [];
+  const idx = Number(prep.mockQuestionIndex || 0);
+
+  if (idx >= questions.length) {
+    await bot.sendMessage(
+      chatId,
+      "\u2705 Mock interview complete!\n\n" +
+      `Great practice for ${prep.company}!\n\n` +
+      "Remember:\n" +
+      "- Speak clearly and confidently\n" +
+      "- Use specific examples\n" +
+      "- Ask thoughtful questions\n\n" +
+      "Good luck! \u{1F340}"
+    );
+    prep.mockInterviewActive = false;
+    prep.awaitingAnswer = false;
+    prep.currentQuestion = null;
+    sessions.set(chatId, session);
+    return;
+  }
+
+  const q = questions[idx];
+  const typeEmoji = {
+    system_design: "\u{1F3D7}",
+    behavioral: "\u{1F4AC}",
+    technical: "\u{1F4BB}",
+    cultural: "\u{1F3E2}",
+    situational: "\u{1F3AF}"
+  }[q.type] || "\u2753";
+
+  await bot.sendMessage(
+    chatId,
+    `Question ${idx + 1}/${questions.length} ${typeEmoji}\n\n` +
+    `"${q.question}"\n\n` +
+    `${q.framework ? `\u{1F4A1} Use ${q.framework} format\n\n` : ""}` +
+    "Take your time and answer as you would in real interview:"
+  );
+
+  prep.awaitingAnswer = true;
+  prep.currentQuestion = q;
+  sessions.set(chatId, session);
+}
+
+async function getMockInterviewFeedback(question, answer, company, profile) {
+  void profile;
+  if (!ANTHROPIC_KEY) {
+    return (
+      "\u{1F4DD} Your answer has been noted.\n\n" +
+      `\u{1F4A1} Remember: ${question?.tip || "Use a clear structure and include outcomes."}\n\n` +
+      "Next question coming up..."
+    );
+  }
+
+  const systemPrompt =
+    "You are an interview coach. Give brief, actionable feedback. 3-4 sentences max. Be encouraging.";
+
+  const userMessage = `
+Interview question: "${question?.question || ""}"
+Candidate answered: "${answer}"
+Company: ${company}
+Framework suggested: ${question?.framework || "none"}
+
+Give feedback:
+1. What was good (1 sentence)
+2. What to improve (1 sentence)
+3. Stronger version hint (1 sentence)
+
+Keep it brief and encouraging.
+  `.trim();
+
+  const feedback = await callClaude(
+    systemPrompt,
+    userMessage,
+    300
+  );
+
+  return (
+    "\u{1F4DD} Feedback:\n\n" +
+    `${feedback || question?.tip || "Strong effort. Be more specific about impact."}\n\n` +
+    "---"
+  );
+}
+
+async function startInterviewPrep(chatId, companyName) {
+  const company = String(companyName || "").trim();
+  if (!company) return;
+
+  let session = sessions.get(chatId) || {};
+  const profile = session.profile || {};
+
+  await bot.sendMessage(
+    chatId,
+    `\u{1F3AF} Preparing interview prep for ${company}...`
+  );
+
+  const recentApp = await getRecentApplicationForCompany(chatId, company);
+  const role = String(
+    recentApp?.role ||
+    profile.currentTitle ||
+    "Software Engineer"
+  );
+
+  const [companyInfo, seedQuestions] = await Promise.all([
+    getCompanyInfo(company),
+    generateInterviewQuestions(company, role, null, profile, 5)
+  ]);
+
+  let finalQuestions = await generateInterviewQuestions(
+    company,
+    role,
+    companyInfo,
+    profile,
+    5
+  );
+
+  if (!Array.isArray(finalQuestions) || finalQuestions.length === 0) {
+    finalQuestions = Array.isArray(seedQuestions) && seedQuestions.length > 0
+      ? seedQuestions
+      : getDefaultQuestions(company, role, companyInfo?.interviewStyle);
+  }
+
+  session = sessions.get(chatId) || {};
+  session.interviewPrep = {
+    company,
+    role,
+    companyInfo,
+    questions: finalQuestions,
+    mockInterviewActive: false,
+    mockQuestionIndex: 0,
+    awaitingAnswer: false,
+    currentQuestion: null
+  };
+  sessions.set(chatId, session);
+
+  const prepMessage = formatInterviewPrep(
+    company,
+    role,
+    companyInfo,
+    finalQuestions
+  );
+
+  await bot.sendMessage(chatId, prepMessage);
 }
 
 async function applyToNextJob(chatId, session) {
@@ -2342,6 +2883,29 @@ bot.onText(/\/apps/, async (msg) => {
   await sendApplicationsStatus(chatId);
 });
 
+bot.onText(/\/interview(?:\s+(.+))?/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const company = String(msg.text || "")
+    .replace("/interview", "")
+    .trim();
+
+  if (!company) {
+    await bot.sendMessage(
+      chatId,
+      "\u{1F3AF} Interview Prep\n\n" +
+      "Usage:\n" +
+      "/interview Adobe\n" +
+      "/interview Google tomorrow\n\n" +
+      "Or just type:\n" +
+      "\"Interview at Stripe tomorrow\"\n" +
+      "\"Prep for Meta interview\""
+    );
+    return;
+  }
+
+  await startInterviewPrep(chatId, company);
+});
+
 bot.onText(/\/search(.*)/, async (msg) => {
   const chatId = String(msg.chat.id);
   const query = String(msg.text || "")
@@ -2401,6 +2965,12 @@ bot.onText(/\/help/, async (msg) => {
     "/search [query] - find jobs\n" +
     "\"find python jobs SF\" - natural\n" +
     "Reply 1,2,3 or ALL to apply\n\n" +
+    "\u{1F3AF} Interview Prep:\n" +
+    "/interview [company] - get prep\n" +
+    "\"Interview at Adobe\" - natural\n" +
+    "\"more questions\" - get more\n" +
+    "\"salary info\" - comp research\n" +
+    "Reply YES - start mock interview\n\n" +
     "Just type naturally:\n" +
     "\"fill\" - fill the form\n" +
     "\"linkedin is [url]\" - save field\n" +
@@ -2799,6 +3369,155 @@ bot.on("message", async (msg) => {
     return;
   }
 
+  if (
+    session?.interviewPrep?.mockInterviewActive &&
+    session?.interviewPrep?.awaitingAnswer
+  ) {
+    if (/^stop$/i.test(trimmed)) {
+      session.interviewPrep.mockInterviewActive = false;
+      session.interviewPrep.awaitingAnswer = false;
+      session.interviewPrep.currentQuestion = null;
+      sessions.set(chatId, session);
+      await bot.sendMessage(
+        chatId,
+        "Mock interview stopped.\n" +
+        `Good luck with ${session.interviewPrep.company}! \u{1F340}`
+      );
+      return;
+    }
+
+    const currentQ = session.interviewPrep.currentQuestion || {};
+    session.interviewPrep.awaitingAnswer = false;
+    sessions.set(chatId, session);
+
+    await bot.sendMessage(chatId, "Analyzing your answer...");
+
+    const feedback = await getMockInterviewFeedback(
+      currentQ,
+      text,
+      session.interviewPrep.company,
+      session.profile || {}
+    );
+
+    await bot.sendMessage(chatId, feedback);
+
+    session.interviewPrep.mockQuestionIndex =
+      Number(session.interviewPrep.mockQuestionIndex || 0) + 1;
+    sessions.set(chatId, session);
+
+    await new Promise((r) => setTimeout(r, 2000));
+    await askMockQuestion(chatId, session);
+    return;
+  }
+
+  if (
+    /^yes$/i.test(trimmed) &&
+    session.interviewPrep &&
+    !session.interviewPrep.mockInterviewActive &&
+    !session.awaitingSubmitConfirm
+  ) {
+    session.interviewPrep.mockInterviewActive = true;
+    session.interviewPrep.mockQuestionIndex = 0;
+    session.interviewPrep.awaitingAnswer = false;
+    session.interviewPrep.currentQuestion = null;
+    sessions.set(chatId, session);
+
+    await bot.sendMessage(
+      chatId,
+      "\u{1F3A4} Mock Interview Started!\n\n" +
+      "I'll ask you questions one by one.\n" +
+      "Answer as you would in a real interview.\n" +
+      "I'll give feedback after each.\n\n" +
+      "Type \"stop\" to end mock interview.\n" +
+      "Ready? Here's question 1:"
+    );
+
+    await askMockQuestion(chatId, session);
+    return;
+  }
+
+  if (/^more questions$/i.test(trimmed) && session.interviewPrep) {
+    const prep = session.interviewPrep;
+    const moreQs = await generateInterviewQuestions(
+      prep.company,
+      prep.role,
+      prep.companyInfo,
+      session.profile || {},
+      5
+    );
+
+    prep.questions = [
+      ...(Array.isArray(prep.questions) ? prep.questions : []),
+      ...(Array.isArray(moreQs) ? moreQs : [])
+    ];
+    sessions.set(chatId, session);
+
+    let msgText = "5 more questions:\n\n";
+    moreQs.forEach((q, i) => {
+      msgText +=
+        `${i + 1}. "${q.question}"\n` +
+        `\u{1F4A1} ${q.tip}\n\n`;
+    });
+
+    await bot.sendMessage(chatId, msgText);
+    return;
+  }
+
+  if (/^salary\s*info$/i.test(trimmed) && session.interviewPrep) {
+    const prep = session.interviewPrep;
+    const salaryInfo = await getSalaryInfo(
+      prep.role,
+      prep.company,
+      session.profile?.location ||
+      session.profile?.locationCity ||
+      ""
+    );
+    await bot.sendMessage(chatId, salaryInfo);
+    return;
+  }
+
+  const aboutMatch = text.match(/^about\s+(.+)$/i);
+  if (aboutMatch && session.interviewPrep) {
+    const companyInfo = session.interviewPrep.companyInfo;
+    if (!companyInfo) {
+      await bot.sendMessage(
+        chatId,
+        "No company info loaded. Start with \"interview at [company]\""
+      );
+      return;
+    }
+
+    let msgText =
+      `\u{1F3E2} About ${companyInfo.name || aboutMatch[1]}:\n\n`;
+
+    msgText += `${companyInfo.description || "No details available."}\n\n`;
+
+    if (companyInfo.industry) {
+      msgText += `Industry: ${companyInfo.industry}\n`;
+    }
+    if (companyInfo.size) {
+      msgText += `Size: ${companyInfo.size}\n`;
+    }
+    if (companyInfo.glassdoorRating) {
+      msgText += `Glassdoor: ${companyInfo.glassdoorRating}/5\n`;
+    }
+    if (companyInfo.culture) {
+      msgText += `\nCulture:\n${companyInfo.culture}\n`;
+    }
+    if (companyInfo.recentNews) {
+      msgText += `\nRecent:\n${companyInfo.recentNews}\n`;
+    }
+    if (companyInfo.tips?.length) {
+      msgText += "\nInterview tips:\n";
+      companyInfo.tips.forEach((tip) => {
+        msgText += `- ${tip}\n`;
+      });
+    }
+
+    await bot.sendMessage(chatId, msgText);
+    return;
+  }
+
   if (/^followup\s+(.+)/i.test(trimmed)) {
     const company = trimmed.replace(/^followup\s+/i, "").trim();
     await bot.sendMessage(
@@ -2812,6 +3531,12 @@ bot.on("message", async (msg) => {
 
   const urlMatch = text.match(/https?:\/\/[^\s]+/);
   const isUrl = Boolean(urlMatch);
+  const interviewIntent = detectInterviewIntent(text);
+  if (interviewIntent && !isUrl) {
+    await startInterviewPrep(chatId, interviewIntent.company);
+    return;
+  }
+
   const jobQuery = await detectJobSearchIntent(text);
   const statusUpdate = parseStatusUpdate(text);
 
