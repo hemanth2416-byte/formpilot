@@ -25,6 +25,7 @@ const TELEGRAM_KEEPALIVE_ALARM = "fpKeepAlive";
 const TELEGRAM_KEEPALIVE_MINUTES = 0.4;
 const TELEGRAM_INIT_HOOK = "initTelegramSocketOnStartup";
 const TELEGRAM_ACTIONS = {
+  STATUS: "TELEGRAM_STATUS",
   FILL_COMPLETE: "TELEGRAM_FILL_COMPLETE",
   PAGE_COMPLETE: "TELEGRAM_PAGE_COMPLETE",
   FORM_SNAPSHOT: "FORM_SNAPSHOT",
@@ -266,10 +267,26 @@ function compactSkippedForTelegram(skipped = []) {
     .filter((item) => item.label);
 }
 
+function normalizeModalResults(modalResults = {}) {
+  const src = modalResults && typeof modalResults === "object" ? modalResults : {};
+  return {
+    filled: Array.isArray(src.filled)
+      ? src.filled.slice(0, 10).map((item) => String(item || "").trim()).filter(Boolean)
+      : [],
+    skipped: Array.isArray(src.skipped)
+      ? src.skipped.slice(0, 10).map((item) => String(item || "").trim()).filter(Boolean)
+      : [],
+    errors: Array.isArray(src.errors)
+      ? src.errors.slice(0, 10).map((item) => String(item || "").trim()).filter(Boolean)
+      : []
+  };
+}
+
 function buildFillReport(payload = {}) {
   const {
     filled = [],
     skipped = [],
+    modalResults = {},
     pageTitle = "",
     pageNumber = 1,
     autoAdvanced = false,
@@ -307,6 +324,22 @@ function buildFillReport(payload = {}) {
     msg += `\nNeed input: ${sample}`;
   }
 
+  const normalizedModalResults = normalizeModalResults(modalResults);
+  if (normalizedModalResults.filled.length > 0) {
+    msg += "\n\n📝 Work History:";
+    normalizedModalResults.filled.forEach((item) => {
+      const line = String(item).replace(/^(work|education)\s*:\s*/i, "").trim();
+      if (line) msg += `\n✅ ${line}`;
+    });
+  }
+  if (normalizedModalResults.skipped.length > 0) {
+    msg += "\n\n⚠️ Work history not in profile";
+    msg += "\nAdd via: Settings → Work Experience";
+  }
+  if (normalizedModalResults.errors.length > 0) {
+    msg += "\n\n⚠️ Some sections need manual fill";
+  }
+
   return msg.trim();
 }
 
@@ -335,6 +368,7 @@ async function notifyFillComplete(
   const normalized = {
     filled: compactFilledForTelegram(payload.filled),
     skipped: compactSkippedForTelegram(payload.skipped),
+    modalResults: normalizeModalResults(payload.modalResults),
     aiCount: Number(payload.aiCount || 0),
     resumeUploaded: Boolean(payload.resumeUploaded),
     pageTitle: String(payload.pageTitle || ""),
@@ -379,6 +413,14 @@ async function notifySubmitted(payload = {}) {
     type: "SUBMITTED",
     companyName: String(payload.companyName || ""),
     pageTitle: String(payload.pageTitle || "")
+  });
+}
+
+async function notifyTelegramStatus(payload = {}) {
+  if (!isSocketOpen()) return;
+  socketSend({
+    type: "TELEGRAM_STATUS",
+    payload: payload || {}
   });
 }
 
@@ -449,7 +491,7 @@ function emptyProfile() {
       relocate: "", willingToRelocate: "", travel: "", availableStartDate: "",
       // Education
       highestDegree: "", university: "", graduationYear: "", fieldOfStudy: "",
-      education: [], experience: [], skills: [],
+      education: [], workExperience: [], experience: [], skills: [],
       // Online presence
       linkedin: "", github: "", githubUrl: "", portfolio: "", portfolioUrl: "",
       website: "", twitterUrl: "",
@@ -470,6 +512,12 @@ function normalizeProfile(raw, idHint) {
     if (!String(fields.phoneType || "").trim()) {
       fields.phoneType = "Mobile";
     }
+    if (!Array.isArray(fields.workExperience)) {
+      fields.workExperience = [];
+    }
+    if (!Array.isArray(fields.education)) {
+      fields.education = [];
+    }
     return {
       id,
       name: computeNameFromFields(fields, raw.name || raw.displayName),
@@ -482,6 +530,12 @@ function normalizeProfile(raw, idHint) {
   const fields = { ...raw };
   if (!String(fields.phoneType || "").trim()) {
     fields.phoneType = "Mobile";
+  }
+  if (!Array.isArray(fields.workExperience)) {
+    fields.workExperience = [];
+  }
+  if (!Array.isArray(fields.education)) {
+    fields.education = [];
   }
   delete fields.id;
   delete fields.name;
@@ -2130,7 +2184,18 @@ async function handleServerMessage(msg) {
     case "SAVE_PROFILE_FIELD": {
       const key = String(msg.key || "").trim();
       if (key) {
-        await saveProfile(null, { fields: { [key]: msg.value } }, { hostname: "telegram" });
+        if (Boolean(msg.merge) && Array.isArray(msg.value)) {
+          const state = await getState();
+          const active = state.profilesById?.[state.activeProfileId] || null;
+          const existing = Array.isArray(active?.fields?.[key]) ? active.fields[key] : [];
+          await saveProfile(null, {
+            fields: {
+              [key]: [...existing, ...msg.value]
+            }
+          }, { hostname: "telegram" });
+        } else {
+          await saveProfile(null, { fields: { [key]: msg.value } }, { hostname: "telegram" });
+        }
       }
       break;
     }
@@ -2322,6 +2387,14 @@ async function handleGetTelegramStatus(_payload, sender) {
   };
 }
 
+async function handleTelegramStatus(payload, sender) {
+  if (!sender?.tab) {
+    throw new Error("TELEGRAM_STATUS: unauthorized");
+  }
+  await notifyTelegramStatus(payload || {});
+  return { ok: true };
+}
+
 async function handleTelegramFillComplete(payload, sender) {
   if (!sender?.tab) {
     throw new Error("TELEGRAM_FILL_COMPLETE: unauthorized");
@@ -2500,6 +2573,7 @@ const BG_ACTION_HANDLERS = {
   [BG_ACTIONS.CONNECT_TELEGRAM]:    handleConnectTelegram,
   [BG_ACTIONS.PAIR_CODE]:           handlePairCode,
   [BG_ACTIONS.GET_TELEGRAM_STATUS]: handleGetTelegramStatus,
+  [TELEGRAM_ACTIONS.STATUS]:        handleTelegramStatus,
   [TELEGRAM_ACTIONS.FORM_SNAPSHOT]: handleFormSnapshot,
   [TELEGRAM_ACTIONS.FORM_BLOCKED]:  handleFormBlocked,
   [TELEGRAM_ACTIONS.FIELD_UPDATED]: handleFieldUpdated,

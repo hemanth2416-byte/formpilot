@@ -171,6 +171,446 @@ function sendTelegramBridgeMessage(action, payload = {}) {
   }).catch(() => ({ ok: false }));
 }
 
+function isWorkdayForm() {
+  const hostname = String(window.location?.hostname || "").toLowerCase();
+  return (
+    hostname.includes("myworkdayjobs.com") ||
+    hostname.includes("workday.com") ||
+    document.querySelector("[data-automation-id]") !== null
+  );
+}
+
+function detectWorkdayAddButtons() {
+  const buttons = [];
+  const allButtons = Array.from(document.querySelectorAll("button, [role='button']"));
+
+  allButtons.forEach((btn) => {
+    const text = String(btn.textContent || "").trim().toLowerCase();
+    const autoId = String(btn.getAttribute("data-automation-id") || "").toLowerCase();
+    const ariaLabel = String(btn.getAttribute("aria-label") || "").toLowerCase();
+
+    if (
+      text === "add" ||
+      autoId.includes("workexperience") ||
+      autoId.includes("work-experience") ||
+      autoId.includes("addbutton") ||
+      ariaLabel.includes("work experience") ||
+      text.includes("add work") ||
+      text.includes("add experience")
+    ) {
+      const section = btn.closest("[data-automation-id*='experience'], [class*='experience']");
+      if (section || text.includes("experience") || ariaLabel.includes("experience")) {
+        buttons.push({
+          type: "workExperience",
+          element: btn,
+          label: "Work Experience"
+        });
+        return;
+      }
+    }
+
+    if (
+      autoId.includes("education") ||
+      ariaLabel.includes("education") ||
+      text.includes("add education") ||
+      text.includes("add school")
+    ) {
+      buttons.push({
+        type: "education",
+        element: btn,
+        label: "Education"
+      });
+      return;
+    }
+
+    if (text === "add") {
+      const section = btn.closest("section, [class*='section'], [data-automation-id*='section']");
+      const sectionText = String(section?.textContent || "").toLowerCase();
+
+      if (sectionText.includes("experience") || sectionText.includes("employment")) {
+        buttons.push({
+          type: "workExperience",
+          element: btn,
+          label: "Work Experience"
+        });
+      } else if (sectionText.includes("education") || sectionText.includes("school")) {
+        buttons.push({
+          type: "education",
+          element: btn,
+          label: "Education"
+        });
+      }
+    }
+  });
+
+  const seen = new Set();
+  return buttons.filter((item) => {
+    const autoId = String(item?.element?.getAttribute?.("data-automation-id") || "");
+    const text = String(item?.element?.textContent || "").trim();
+    const key = `${item.type}|${autoId}|${text}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+async function waitForModal(timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+
+    const check = setInterval(() => {
+      const modal = document.querySelector(
+        "[role='dialog'],[data-automation-id*='modal'],.WGDC,[class*='modal']"
+      );
+
+      if (modal) {
+        clearInterval(check);
+        resolve(modal);
+        return;
+      }
+
+      if (Date.now() - start > timeoutMs) {
+        clearInterval(check);
+        resolve(null);
+      }
+    }, 200);
+  });
+}
+
+function dispatchModalInputEvents(el) {
+  if (!el) return;
+  try {
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    el.dispatchEvent(new Event("blur", { bubbles: true }));
+  } catch {
+    // Ignore dispatch issues on detached nodes.
+  }
+}
+
+async function fillInputField(el, value) {
+  if (!el || value === null || value === undefined || String(value).trim() === "") return false;
+  const text = String(value);
+  const ok = fillField(el, text);
+  if (!ok && "value" in el) {
+    try {
+      el.focus?.();
+      el.value = text;
+      dispatchModalInputEvents(el);
+    } catch {
+      return false;
+    }
+  } else {
+    dispatchModalInputEvents(el);
+  }
+  await new Promise((r) => setTimeout(r, 120));
+  return true;
+}
+
+async function fillSelectField(el, value) {
+  if (!el || value === null || value === undefined || String(value).trim() === "") return false;
+  const desired = String(value).trim().toLowerCase();
+  if ((el.tagName || "").toLowerCase() === "select") {
+    const options = Array.from(el.options || []);
+    let match = options.find((opt) => String(opt.text || "").trim().toLowerCase() === desired);
+    if (!match) {
+      match = options.find((opt) => String(opt.value || "").trim().toLowerCase() === desired);
+    }
+    if (!match) {
+      match = options.find((opt) => String(opt.text || "").trim().toLowerCase().startsWith(desired));
+    }
+    if (!match) {
+      match = options.find((opt) => String(opt.text || "").trim().toLowerCase().includes(desired));
+    }
+    if (match) {
+      el.value = String(match.value);
+      dispatchModalInputEvents(el);
+      await new Promise((r) => setTimeout(r, 120));
+      return true;
+    }
+  }
+  return fillInputField(el, value);
+}
+
+async function clickModalSaveButton(modal) {
+  if (!modal) return false;
+  const saveSelectors = [
+    "button[data-automation-id*='save']",
+    "button[data-automation-id*='ok']",
+    "button[data-automation-id*='done']",
+    "button[data-automation-id*='submit']"
+  ];
+
+  for (const selector of saveSelectors) {
+    const button = modal.querySelector(selector);
+    if (button) {
+      button.click();
+      await new Promise((r) => setTimeout(r, 1000));
+      return true;
+    }
+  }
+
+  const buttons = Array.from(modal.querySelectorAll("button"));
+  const saveButton = buttons.find((button) => {
+    const text = String(button.textContent || "").trim().toLowerCase();
+    return ["ok", "save", "done", "submit", "apply"].includes(text);
+  });
+  if (saveButton) {
+    saveButton.click();
+    await new Promise((r) => setTimeout(r, 1000));
+    return true;
+  }
+
+  return false;
+}
+
+async function fillWorkExperienceModal(modal, experience) {
+  if (!modal || !experience) return false;
+
+  const {
+    company = "",
+    title = "",
+    location = "",
+    startMonth = "",
+    startYear = "",
+    endMonth = "",
+    endYear = "",
+    current = false,
+    description = ""
+  } = experience;
+
+  function findModalField(labelText) {
+    const labels = Array.from(modal.querySelectorAll("label, [data-automation-id]"));
+    for (const label of labels) {
+      const text = String(label.textContent || "").toLowerCase();
+      if (text.includes(String(labelText || "").toLowerCase())) {
+        const forId = label.getAttribute("for");
+        if (forId) {
+          return document.getElementById(forId);
+        }
+        return label.parentElement?.querySelector("input, select, textarea");
+      }
+    }
+    return modal.querySelector(
+      `input[placeholder*="${labelText}"], input[aria-label*="${labelText}"]`
+    );
+  }
+
+  const companyField = findModalField("company") || findModalField("employer") || findModalField("organization");
+  if (companyField && company) {
+    await fillInputField(companyField, company);
+  }
+
+  const titleField = findModalField("title") || findModalField("position") || findModalField("role");
+  if (titleField && title) {
+    await fillInputField(titleField, title);
+  }
+
+  const locationField = findModalField("location") || findModalField("city");
+  if (locationField && location) {
+    await fillInputField(locationField, location);
+  }
+
+  const startMonthField = findModalField("start month") || findModalField("from month");
+  if (startMonthField && startMonth) {
+    await fillSelectField(startMonthField, startMonth);
+  }
+
+  const startYearField = findModalField("start year") || findModalField("from year");
+  if (startYearField && startYear) {
+    await fillSelectField(startYearField, startYear);
+  }
+
+  if (current) {
+    const currentCheckbox = modal.querySelector("input[type='checkbox']");
+    if (currentCheckbox && !currentCheckbox.checked) {
+      currentCheckbox.click();
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  } else {
+    const endMonthField = findModalField("end month") || findModalField("to month");
+    if (endMonthField && endMonth) {
+      await fillSelectField(endMonthField, endMonth);
+    }
+
+    const endYearField = findModalField("end year") || findModalField("to year");
+    if (endYearField && endYear) {
+      await fillSelectField(endYearField, endYear);
+    }
+  }
+
+  const descField = findModalField("description") || findModalField("responsibilities") || modal.querySelector("textarea");
+  if (descField && description) {
+    await fillInputField(descField, description);
+  }
+
+  await clickModalSaveButton(modal);
+  return true;
+}
+
+async function fillEducationModal(modal, education) {
+  if (!modal || !education) return false;
+
+  const {
+    school = "",
+    degree = "",
+    fieldOfStudy = "",
+    startYear = "",
+    endYear = "",
+    gpa = ""
+  } = education;
+
+  function findModalField(labelText) {
+    const labels = Array.from(modal.querySelectorAll("label, [data-automation-id]"));
+    for (const label of labels) {
+      const text = String(label.textContent || "").toLowerCase();
+      if (text.includes(String(labelText || "").toLowerCase())) {
+        const forId = label.getAttribute("for");
+        if (forId) {
+          return document.getElementById(forId);
+        }
+        return label.parentElement?.querySelector("input, select, textarea");
+      }
+    }
+    return null;
+  }
+
+  const schoolField =
+    findModalField("school") ||
+    findModalField("institution") ||
+    findModalField("university") ||
+    findModalField("college");
+  if (schoolField && school) {
+    await fillInputField(schoolField, school);
+  }
+
+  const degreeField = findModalField("degree") || findModalField("qualification");
+  if (degreeField && degree) {
+    if ((degreeField.tagName || "").toUpperCase() === "SELECT" || degreeField.getAttribute("role") === "listbox") {
+      await fillSelectField(degreeField, degree);
+    } else {
+      await fillInputField(degreeField, degree);
+    }
+  }
+
+  const majorField = findModalField("field of study") || findModalField("major") || findModalField("subject");
+  if (majorField && fieldOfStudy) {
+    await fillInputField(majorField, fieldOfStudy);
+  }
+
+  const startYearField = findModalField("start year") || findModalField("from");
+  if (startYearField && startYear) {
+    await fillSelectField(startYearField, startYear);
+  }
+
+  const endYearField = findModalField("end year") || findModalField("graduation") || findModalField("to");
+  if (endYearField && endYear) {
+    await fillSelectField(endYearField, endYear);
+  }
+
+  const gpaField = findModalField("gpa");
+  if (gpaField && gpa) {
+    await fillInputField(gpaField, gpa);
+  }
+
+  await clickModalSaveButton(modal);
+  return true;
+}
+
+async function handleWorkdayModals(profile) {
+  if (!isWorkdayForm()) {
+    return { handled: false, reason: "Not a Workday form" };
+  }
+
+  const addButtons = detectWorkdayAddButtons();
+  if (addButtons.length === 0) {
+    return { handled: true, filled: [], skipped: [], errors: [] };
+  }
+
+  const profileData = profile?.fields && typeof profile.fields === "object"
+    ? profile.fields
+    : (profile || {});
+
+  const results = {
+    handled: true,
+    filled: [],
+    skipped: [],
+    errors: []
+  };
+
+  const expButtons = addButtons.filter((button) => button.type === "workExperience");
+  if (expButtons.length > 0) {
+    const experiences = Array.isArray(profile?.workExperience)
+      ? profile.workExperience
+      : (Array.isArray(profileData.workExperience) ? profileData.workExperience : []);
+
+    if (experiences.length === 0) {
+      results.skipped.push("Work Experience (not in profile)");
+    } else {
+      for (let i = 0; i < experiences.length; i += 1) {
+        const exp = experiences[i];
+        const addButton = expButtons[0];
+        if (!addButton?.element) break;
+
+        addButton.element.click();
+        await new Promise((r) => setTimeout(r, 500));
+
+        const modal = await waitForModal(5000);
+        if (!modal) {
+          results.errors.push("Work Experience modal did not open");
+          break;
+        }
+
+        const ok = await fillWorkExperienceModal(modal, exp);
+        if (ok) {
+          results.filled.push(`Work: ${String(exp?.company || "").trim()} - ${String(exp?.title || "").trim()}`.trim());
+        } else {
+          results.errors.push(`Failed to fill: ${String(exp?.company || "work experience").trim()}`);
+        }
+
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+  }
+
+  const eduButtons = addButtons.filter((button) => button.type === "education");
+  if (eduButtons.length > 0) {
+    const educations = Array.isArray(profile?.education)
+      ? profile.education
+      : (Array.isArray(profileData.education) ? profileData.education : []);
+
+    if (educations.length === 0) {
+      results.skipped.push("Education (not in profile)");
+    } else {
+      for (let i = 0; i < educations.length; i += 1) {
+        const edu = educations[i];
+        const addButton = eduButtons[0];
+        if (!addButton?.element) break;
+
+        addButton.element.click();
+        await new Promise((r) => setTimeout(r, 500));
+
+        const modal = await waitForModal(5000);
+        if (!modal) {
+          results.errors.push("Education modal did not open");
+          break;
+        }
+
+        const ok = await fillEducationModal(modal, edu);
+        if (ok) {
+          results.filled.push(`Education: ${String(edu?.school || "").trim()} - ${String(edu?.degree || "").trim()}`.trim());
+        } else {
+          results.errors.push(`Failed: ${String(edu?.school || "education").trim()}`);
+        }
+
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+  }
+
+  return results;
+}
+
 function reportFilledField(item = {}) {
   const label = normalizeReportText(item.label || item.key || item.fieldId || "Field");
   const valueRaw = item.value;
@@ -553,10 +993,32 @@ async function executeFillPlan(payload = {}) {
   };
 
   if (!waitForAnswers) {
+    let modalResults = null;
+    if (isWorkdayForm()) {
+      await chrome.runtime.sendMessage({
+        type: "FP_BG",
+        action: "TELEGRAM_STATUS",
+        payload: {
+          message: "⏳ Filling work history and education..."
+        }
+      }).catch(() => ({ ok: false }));
+
+      modalResults = await handleWorkdayModals(fpPendingPlan?.profile || {});
+      if (Array.isArray(modalResults?.filled) && modalResults.filled.length > 0) {
+        modalResults.filled.forEach((item) => {
+          filled.push({
+            label: String(item || "Workday modal"),
+            value: "filled from profile"
+          });
+        });
+      }
+    }
+
     const pageNumber = Math.max(1, Number(fpCurrentPageNumber || 1));
     await sendTelegramBridgeMessage("TELEGRAM_FILL_COMPLETE", {
       filled,
       skipped,
+      modalResults,
       aiCount: 0,
       resumeUploaded: false,
       pageTitle: document.title,
@@ -608,10 +1070,32 @@ async function fillWithAnswers(payload = {}) {
     }
   }
 
+  let modalResults = null;
+  if (isWorkdayForm()) {
+    await chrome.runtime.sendMessage({
+      type: "FP_BG",
+      action: "TELEGRAM_STATUS",
+      payload: {
+        message: "⏳ Filling work history and education..."
+      }
+    }).catch(() => ({ ok: false }));
+
+    modalResults = await handleWorkdayModals(fpPendingPlan?.profile || {});
+    if (Array.isArray(modalResults?.filled) && modalResults.filled.length > 0) {
+      modalResults.filled.forEach((item) => {
+        filled.push({
+          label: String(item || "Workday modal"),
+          value: "filled from profile"
+        });
+      });
+    }
+  }
+
   const pageNumber = Math.max(1, Number(fpCurrentPageNumber || 1));
   await sendTelegramBridgeMessage("TELEGRAM_FILL_COMPLETE", {
     filled,
     skipped,
+    modalResults,
     aiCount: 0,
     resumeUploaded: false,
     pageTitle: document.title,
@@ -2833,6 +3317,28 @@ Just the question, nothing else.`;
       .filter((item) => item.label);
     const reportSkipped = uniqueSkipped.map((item) => reportSkippedField(item));
 
+    let modalResults = null;
+    if (isWorkdayForm()) {
+      await chrome.runtime.sendMessage({
+        type: "FP_BG",
+        action: "TELEGRAM_STATUS",
+        payload: {
+          message: "⏳ Filling work history and education..."
+        }
+      }).catch(() => ({ ok: false }));
+
+      modalResults = await handleWorkdayModals(botState.currentProfile || {});
+      if (Array.isArray(modalResults?.filled) && modalResults.filled.length > 0) {
+        modalResults.filled.forEach((item) => {
+          reportFilled.push({
+            label: String(item || "Workday modal"),
+            value: "filled from profile",
+            key: ""
+          });
+        });
+      }
+    }
+
     const seenAcross = new Set(
       fpAllFilledAcrossPages.map((item) =>
         `${String(item?.label || "").toLowerCase()}::${String(item?.value || "").toLowerCase()}`
@@ -2908,6 +3414,7 @@ Just the question, nothing else.`;
           pageNumber: completedPageNumber,
           filled: reportFilled,
           skipped: reportSkipped,
+          modalResults,
           autoAdvancing: Boolean(actionState.autoAdvancing),
           companyName,
           isLastPage: Boolean(actionState.isLastPage)
@@ -2924,6 +3431,7 @@ Just the question, nothing else.`;
     await sendTelegramBridgeMessage("TELEGRAM_FILL_COMPLETE", {
       filled: reportFilled,
       skipped: reportSkipped,
+      modalResults,
       aiCount: aiFilled,
       resumeUploaded: fileUploadedCount > 0,
       pageTitle: document.title,

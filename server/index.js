@@ -118,6 +118,21 @@ function normalizeSkippedFields(list = []) {
   });
 }
 
+function normalizeModalResults(value = {}) {
+  const src = value && typeof value === "object" ? value : {};
+  return {
+    filled: Array.isArray(src.filled)
+      ? src.filled.slice(0, 20).map((item) => String(item || "").trim()).filter(Boolean)
+      : [],
+    skipped: Array.isArray(src.skipped)
+      ? src.skipped.slice(0, 20).map((item) => String(item || "").trim()).filter(Boolean)
+      : [],
+    errors: Array.isArray(src.errors)
+      ? src.errors.slice(0, 20).map((item) => String(item || "").trim()).filter(Boolean)
+      : []
+  };
+}
+
 function isAnswerableField(field = {}) {
   const reason = String(field?.reason || "").toLowerCase();
   if (!reason) return true;
@@ -131,9 +146,27 @@ function isAnswerableField(field = {}) {
 }
 
 function buildFillReport(payload = {}) {
-  if (payload.reportText) {
-    return String(payload.reportText).trim();
+  const modalResults = normalizeModalResults(payload.modalResults || {});
+  const providedReport = String(payload.reportText || "").trim();
+  if (providedReport) {
+    let text = providedReport;
+    if (modalResults.filled.length > 0) {
+      text += "\n\n📝 Work History:";
+      modalResults.filled.forEach((item) => {
+        const line = String(item).replace(/^(work|education)\s*:\s*/i, "").trim();
+        if (line) text += `\n✅ ${line}`;
+      });
+    }
+    if (modalResults.skipped.length > 0) {
+      text += "\n\n⚠️ Work history not in profile";
+      text += "\nAdd via: Settings → Work Experience";
+    }
+    if (modalResults.errors.length > 0) {
+      text += "\n\n⚠️ Some sections need manual fill";
+    }
+    return text.trim();
   }
+
   const filled = normalizeFilledFields(payload.filled || []);
   const skipped = normalizeSkippedFields(payload.skipped || []);
   const companyName = String(payload.companyName || "").trim();
@@ -178,6 +211,21 @@ function buildFillReport(payload = {}) {
       text += `- ${String(err)}\n`;
     });
     text += "\nTell me what to fix or reply YES to submit anyway";
+  }
+
+  if (modalResults.filled.length > 0) {
+    text += "\n\n📝 Work History:";
+    modalResults.filled.forEach((item) => {
+      const line = String(item).replace(/^(work|education)\s*:\s*/i, "").trim();
+      if (line) text += `\n✅ ${line}`;
+    });
+  }
+  if (modalResults.skipped.length > 0) {
+    text += "\n\n⚠️ Work history not in profile";
+    text += "\nAdd via: Settings → Work Experience";
+  }
+  if (modalResults.errors.length > 0) {
+    text += "\n\n⚠️ Some sections need manual fill";
   }
   return text.trim();
 }
@@ -820,6 +868,31 @@ async function handlePageCompleteMessage(chatId, msg = {}) {
     await bot.sendMessage(chatId, summaryText);
   }
 
+  const modalResults = normalizeModalResults(msg.modalResults || {});
+  if (modalResults.skipped.length > 0) {
+    const missing = modalResults.skipped;
+    let askMsg = "⚠️ Some sections need your info:\n\n";
+
+    if (missing.some((item) => item.includes("Work"))) {
+      askMsg += "📋 Work Experience:\n";
+      askMsg += "Reply with your most recent job:\n";
+      askMsg += "\"Work: Company, Title, StartYear, EndYear\"\n";
+      askMsg += "Example: \"Work: Google, Engineer, 2020, 2023\"\n\n";
+    }
+
+    if (missing.some((item) => item.includes("Education"))) {
+      askMsg += "🎓 Education:\n";
+      askMsg += "Reply with your degree:\n";
+      askMsg += "\"Edu: School, Degree, Major, Year\"\n";
+      askMsg += "Example: \"Edu: UC Berkeley, BS, Computer Science, 2020\"\n";
+    }
+
+    await bot.sendMessage(chatId, askMsg);
+
+    session.awaitingProfileData = true;
+    sessions.set(chatId, session);
+  }
+
   const answerable = skipped.filter(isAnswerableField);
   if (answerable.length > 0) {
     const nextField = answerable.shift();
@@ -1010,6 +1083,15 @@ wss.on("connection", (ws) => {
           break;
         }
 
+        case "TELEGRAM_STATUS": {
+          if (!sessionChatId) break;
+          const { message } = msg.payload || {};
+          if (message) {
+            await bot.sendMessage(sessionChatId, message);
+          }
+          break;
+        }
+
         case "FIELD_UPDATED": {
           if (!sessionChatId) break;
           const {
@@ -1190,6 +1272,61 @@ bot.on("message", async (msg) => {
 
   let session = sessions.get(chatId) || {};
   const trimmed = text.trim();
+
+  const workMatch = text.match(/^work:\s*(.+),\s*(.+),\s*(\d{4}),\s*(\d{4})/i);
+  if (workMatch) {
+    if (!isWsOpen(session?.ws)) {
+      await bot.sendMessage(chatId, "Desktop not connected.");
+      return;
+    }
+    const [, company, title, start, end] = workMatch;
+    sendWs(session.ws, {
+      type: "SAVE_PROFILE_FIELD",
+      key: "workExperience",
+      value: [{
+        company: company.trim(),
+        title: title.trim(),
+        startYear: start,
+        endYear: end,
+        current: false
+      }],
+      merge: true
+    });
+    session.awaitingProfileData = false;
+    sessions.set(chatId, session);
+    await bot.sendMessage(
+      chatId,
+      "✅ Saved work experience.\nType \"fill\" to retry the form."
+    );
+    return;
+  }
+
+  const eduMatch = text.match(/^edu:\s*(.+),\s*(.+),\s*(.+),\s*(\d{4})/i);
+  if (eduMatch) {
+    if (!isWsOpen(session?.ws)) {
+      await bot.sendMessage(chatId, "Desktop not connected.");
+      return;
+    }
+    const [, school, degree, major, year] = eduMatch;
+    sendWs(session.ws, {
+      type: "SAVE_PROFILE_FIELD",
+      key: "education",
+      value: [{
+        school: school.trim(),
+        degree: degree.trim(),
+        fieldOfStudy: major.trim(),
+        endYear: year
+      }],
+      merge: true
+    });
+    session.awaitingProfileData = false;
+    sessions.set(chatId, session);
+    await bot.sendMessage(
+      chatId,
+      "✅ Saved education.\nType \"fill\" to retry the form."
+    );
+    return;
+  }
 
   if (session?.awaitingSubmitConfirm) {
     if (/^(yes|submit|go|confirm|looks good|do it|apply)$/i
