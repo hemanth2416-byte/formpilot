@@ -169,7 +169,8 @@ const COUNTRY_ALIASES = {
   us: "United States of America",
   "united states": "United States of America",
   "u.s.": "United States of America",
-  "u.s.a.": "United States of America",
+  "u.s.a": "United States of America",
+  america: "United States of America",
   uk: "United Kingdom",
   uae: "United Arab Emirates",
   india: "India"
@@ -179,15 +180,41 @@ const STATE_ALIASES = {
   ca: "California",
   california: "California",
   ny: "New York",
+  "new york": "New York",
   tx: "Texas",
+  texas: "Texas",
   wa: "Washington",
-  fl: "Florida"
+  fl: "Florida",
+  il: "Illinois",
+  pa: "Pennsylvania",
+  oh: "Ohio",
+  ga: "Georgia",
+  nc: "North Carolina",
+  mi: "Michigan",
+  nj: "New Jersey",
+  va: "Virginia",
+  az: "Arizona",
+  ma: "Massachusetts",
+  co: "Colorado",
+  tn: "Tennessee"
+};
+
+const PHONE_TYPE_ALIASES = {
+  mobile: "Mobile",
+  cell: "Mobile",
+  cellular: "Mobile",
+  iphone: "Mobile",
+  android: "Mobile",
+  work: "Work",
+  office: "Work",
+  home: "Personal",
+  personal: "Personal"
 };
 
 function resolveAlias(value, options = []) {
   const lower = normalizeOptionText(value);
   if (!lower) return null;
-  const alias = COUNTRY_ALIASES[lower] || STATE_ALIASES[lower];
+  const alias = COUNTRY_ALIASES[lower] || STATE_ALIASES[lower] || PHONE_TYPE_ALIASES[lower];
   if (!alias) return null;
   const normalizedAlias = normalizeOptionText(alias);
   return options.find((opt) => {
@@ -222,9 +249,36 @@ function applyOption(el, option) {
   return true;
 }
 
-function findMatchingOption(options, value) {
+function isUnitedStatesHint(value) {
+  const text = normalizeOptionText(value);
+  if (!text) return false;
+  if (["usa", "us", "u.s.", "u.s.a", "u.s.a.", "united states", "america"].includes(text)) {
+    return true;
+  }
+  return /\+1/.test(text) || /united states/.test(text);
+}
+
+function findCountryPhoneCodeOption(options, value) {
+  if (!isUnitedStatesHint(value)) return null;
+  return options.find((opt) => {
+    const text = normalizeOptionText(opt?.text || opt?.textContent || "");
+    if (!text) return false;
+    if (text.includes("american samoa")) return false;
+    if (text.includes("(+1)") && text.includes("united states")) return true;
+    if (text.includes("united states") && text.includes("+1")) return true;
+    return false;
+  }) || null;
+}
+
+function findMatchingOption(options, value, fieldLabel = "") {
   const normalizedValue = normalizeOptionText(value);
   if (!normalizedValue) return null;
+  const label = normalizeOptionText(fieldLabel);
+
+  if (/country phone code|country code/.test(label)) {
+    const usCodeMatch = findCountryPhoneCodeOption(options, value);
+    if (usCodeMatch) return usCodeMatch;
+  }
 
   let match = options.find((o) =>
     normalizeOptionText(o.value) === normalizedValue ||
@@ -339,7 +393,7 @@ async function fillSelect(el, resolvedValue, profile, fieldLabel, aiEnabled) {
   if (options.length === 0) return false;
 
   if (resolvedValue != null && String(resolvedValue).trim() !== "") {
-    let match = findMatchingOption(options, resolvedValue);
+    let match = findMatchingOption(options, resolvedValue, fieldLabel);
     if (match) return applyOption(el, match);
 
     const normalized = normalizeSelectValue(el, resolvedValue);
@@ -368,7 +422,7 @@ async function fillSelect(el, resolvedValue, profile, fieldLabel, aiEnabled) {
       chosen = options.find((o) => normalizeOptionText(o.text).startsWith(normalizedChoice));
     }
     if (!chosen) {
-      chosen = findMatchingOption(options, aiChoice);
+      chosen = findMatchingOption(options, aiChoice, fieldLabel);
     }
     if (!chosen) return false;
 
@@ -664,6 +718,57 @@ function fillDateField(el, value) {
   return fillTextField(el, raw);
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getFieldError(el) {
+  if (!(el instanceof Element)) return "";
+  if (el.getAttribute("aria-invalid") === "true") {
+    const ariaMsg = String(
+      el.getAttribute("aria-errormessage") ||
+      el.getAttribute("data-error") ||
+      ""
+    ).trim();
+    if (ariaMsg) return ariaMsg;
+  }
+
+  const wrappers = [
+    el.closest("label"),
+    el.closest("[role='group']"),
+    el.closest("fieldset"),
+    el.parentElement,
+    el.parentElement?.parentElement
+  ].filter(Boolean);
+  for (const root of wrappers) {
+    const msgEl = root?.querySelector?.(
+      "[class*='error'],[class*='invalid'],[class*='help-text'],[class*='field-message'],[role='alert']"
+    );
+    const text = String(msgEl?.textContent || "").trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+function findNearestLabel(el) {
+  if (!(el instanceof Element)) return "";
+  const aria = String(el.getAttribute("aria-label") || "").trim();
+  if (aria) return aria;
+  const id = String(el.getAttribute("id") || "").trim();
+  if (id) {
+    const label = document.querySelector(`label[for="${CSS.escape(id)}"]`);
+    const txt = String(label?.textContent || "").trim();
+    if (txt) return txt;
+  }
+  const wrapping = el.closest("label");
+  if (wrapping) {
+    const txt = String(wrapping.textContent || "").trim();
+    if (txt) return txt;
+  }
+  const fallback = String(el.getAttribute("name") || el.getAttribute("placeholder") || "").trim();
+  return fallback;
+}
+
 async function fillDetectedField(field, value, context = {}) {
   const el = field?.el;
   if (!el || value == null || value === "") return false;
@@ -732,6 +837,80 @@ async function fillFieldWithStrategies(field, value, context = {}) {
   if (filled) return true;
 
   return fillCustomDropdown(field.el, profile, label, aiEnabled, value, settings);
+}
+
+export async function fillAndVerify(field, value, context = {}) {
+  if (!field?.el) {
+    return { success: false, actual: "", error: "Field not found" };
+  }
+  const ok = await fillFieldWithStrategies(field, value, context);
+  await sleep(150);
+
+  const el = field.el;
+  const actual = String(
+    el.value ??
+    el.textContent ??
+    el.getAttribute?.("value") ??
+    ""
+  ).trim();
+  const expected = String(value ?? "").trim();
+  const expectedPrefix = expected.toLowerCase().slice(0, 10);
+
+  let success = Boolean(ok);
+  if (expectedPrefix) {
+    const actualLower = actual.toLowerCase();
+    success = success && (
+      actualLower.includes(expectedPrefix) ||
+      String(el.getAttribute("aria-checked") || "").toLowerCase() === "true" ||
+      Boolean(el.checked)
+    );
+  }
+
+  const fieldType = String(field.type || "").toLowerCase();
+  if (!success && fieldType === "text") {
+    const typed = simulateTyping(el, expected);
+    await sleep(150);
+    if (typed) {
+      success = true;
+    }
+  }
+
+  const error = getFieldError(el);
+  if (error) {
+    success = false;
+  }
+
+  return {
+    success,
+    actual: String(el.value ?? el.textContent ?? "").trim(),
+    error: error || null
+  };
+}
+
+export function scanPageErrors() {
+  const errorSelectors = [
+    "[aria-invalid='true']",
+    ".error-message",
+    ".field-error",
+    "[class*='--error']",
+    "[class*='invalid']",
+    ".help-block.error",
+    "[role='alert']"
+  ];
+
+  const errors = [];
+  for (const selector of errorSelectors) {
+    document.querySelectorAll(selector).forEach((el) => {
+      const msg = String(el.textContent || "").trim();
+      if (!msg || msg.length <= 2) return;
+      errors.push({
+        message: msg,
+        field: findNearestLabel(el)
+      });
+    });
+  }
+
+  return [...new Set(errors.map((item) => item.message))].slice(0, 5);
 }
 
 function shouldTryAIForField(field, resolvedKey = "") {

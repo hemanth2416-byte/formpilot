@@ -27,6 +27,9 @@ const TELEGRAM_INIT_HOOK = "initTelegramSocketOnStartup";
 const TELEGRAM_ACTIONS = {
   FILL_COMPLETE: "TELEGRAM_FILL_COMPLETE",
   PAGE_COMPLETE: "TELEGRAM_PAGE_COMPLETE",
+  FORM_SNAPSHOT: "FORM_SNAPSHOT",
+  FORM_BLOCKED: "FORM_BLOCKED",
+  FIELD_UPDATED: "FIELD_UPDATED",
   SUBMITTED: "TELEGRAM_SUBMITTED",
   SUBMIT_FAILED: "TELEGRAM_SUBMIT_FAILED"
 };
@@ -49,6 +52,7 @@ let fpChatId = null;
 let fpServerUrl = null;
 let fpReconnectTimer = null;
 let fpPairError = null;
+let fpTelegramTabId = null;
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Utilities
@@ -337,7 +341,8 @@ async function notifyFillComplete(
     totalPages: Math.max(1, Number(payload.totalPages || payload.pageNumber || 1)),
     autoAdvanced: Boolean(payload.autoAdvanced),
     companyName: String(payload.companyName || ""),
-    isLastPage: Boolean(payload.isLastPage)
+    isLastPage: Boolean(payload.isLastPage),
+    errors: Array.isArray(payload.errors) ? payload.errors.slice(0, 5).map((item) => String(item)) : []
   };
 
   socketSend({
@@ -1941,10 +1946,18 @@ async function triggerFillOnTab(tabId) {
   if (typeof tabId !== "number") {
     return { ok: false, error: "No active tab" };
   }
-  return await handleFillActiveProfile(
-    { tabId, frameId: 0, confirmed: true },
-    { url: chrome.runtime.getURL("options/options.html") }
-  );
+  try {
+    const res = await chrome.tabs.sendMessage(tabId, {
+      type: "FORMPILOT_TELEGRAM_TRIGGER_FILL"
+    });
+    fpTelegramTabId = tabId;
+    return res || { ok: true };
+  } catch {
+    return await handleFillActiveProfile(
+      { tabId, frameId: 0, confirmed: true },
+      { url: chrome.runtime.getURL("options/options.html") }
+    );
+  }
 }
 
 async function triggerFillOnActiveTab() {
@@ -1954,19 +1967,32 @@ async function triggerFillOnActiveTab() {
   return await triggerFillOnTab(tab.id);
 }
 
-async function sendTelegramCommandToActiveTab(message = {}) {
+async function getTelegramTargetTabId() {
+  if (typeof fpTelegramTabId === "number") {
+    try {
+      const tab = await chrome.tabs.get(fpTelegramTabId);
+      if (tab?.id) return tab.id;
+    } catch {
+      fpTelegramTabId = null;
+    }
+  }
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  const tab = tabs?.[0];
-  if (!tab?.id) return { ok: false, error: "No active tab" };
+  return tabs?.[0]?.id ?? null;
+}
+
+async function sendTelegramCommandToActiveTab(message = {}, tabId = null) {
+  const targetTabId = typeof tabId === "number" ? tabId : await getTelegramTargetTabId();
+  if (typeof targetTabId !== "number") return { ok: false, error: "No active tab" };
   try {
-    const res = await chrome.tabs.sendMessage(tab.id, message);
+    const res = await chrome.tabs.sendMessage(targetTabId, message);
+    fpTelegramTabId = targetTabId;
     return res || { ok: true };
   } catch (err) {
     return { ok: false, error: String(err) };
   }
 }
 
-async function handleOpenAndFill(url) {
+async function handleOpenAndFill(url, mode = "manual") {
   const target = String(url || "").trim();
   if (!/^https?:\/\//i.test(target)) {
     return { ok: false, error: "Invalid URL" };
@@ -1974,11 +2000,15 @@ async function handleOpenAndFill(url) {
 
   const tab = await chrome.tabs.create({ url: target, active: true });
   if (!tab?.id) return { ok: false, error: "Could not open tab" };
+  fpTelegramTabId = tab.id;
 
   await waitForTabComplete(tab.id);
   await new Promise((resolve) => setTimeout(resolve, 2000));
-  const fillResult = await triggerFillOnTab(tab.id);
-  return { ok: true, tabId: tab.id, fillResult };
+  if (String(mode || "").toLowerCase() === "smart") {
+    const fillResult = await triggerFillOnTab(tab.id);
+    return { ok: true, tabId: tab.id, fillResult, mode: "smart" };
+  }
+  return { ok: true, tabId: tab.id, mode: "manual" };
 }
 
 async function handleServerMessage(msg) {
@@ -2020,7 +2050,7 @@ async function handleServerMessage(msg) {
     case "OPEN_AND_FILL": {
       const url = String(msg.url || "").trim();
       if (url) {
-        await handleOpenAndFill(url);
+        await handleOpenAndFill(url, msg.mode || "manual");
       }
       break;
     }
@@ -2047,10 +2077,44 @@ async function handleServerMessage(msg) {
       break;
     }
 
+    case "EXECUTE_FILL_PLAN": {
+      await sendTelegramCommandToActiveTab({
+        type: "FORMPILOT_TELEGRAM_EXECUTE_FILL_PLAN",
+        fillable: Array.isArray(msg.fillable) ? msg.fillable : [],
+        skipIds: Array.isArray(msg.skipIds) ? msg.skipIds : [],
+        waitForAnswers: Boolean(msg.waitForAnswers)
+      });
+      break;
+    }
+
+    case "FILL_WITH_ANSWERS": {
+      await sendTelegramCommandToActiveTab({
+        type: "FORMPILOT_TELEGRAM_FILL_WITH_ANSWERS",
+        answers: Array.isArray(msg.answers) ? msg.answers : []
+      });
+      break;
+    }
+
     case "UPDATE_FIELD": {
       await sendTelegramCommandToActiveTab({
         type: "FORMPILOT_TELEGRAM_UPDATE_FIELD",
-        instruction: String(msg.instruction || "")
+        instruction: String(msg.instruction || ""),
+        fieldLabel: String(msg.fieldLabel || ""),
+        fieldId: String(msg.fieldId || ""),
+        key: String(msg.key || ""),
+        value: msg.value,
+        action: String(msg.action || "fill")
+      });
+      break;
+    }
+
+    case "REFILL_FIELD": {
+      await sendTelegramCommandToActiveTab({
+        type: "FORMPILOT_TELEGRAM_REFILL_FIELD",
+        fieldId: String(msg.fieldId || ""),
+        fieldLabel: String(msg.fieldLabel || ""),
+        key: String(msg.key || ""),
+        value: msg.value
       });
       break;
     }
@@ -2059,6 +2123,14 @@ async function handleServerMessage(msg) {
       await sendTelegramCommandToActiveTab({
         type: "FORMPILOT_TELEGRAM_SUBMIT_FORM"
       });
+      break;
+    }
+
+    case "SAVE_PROFILE_FIELD": {
+      const key = String(msg.key || "").trim();
+      if (key) {
+        await saveProfile(null, { fields: { [key]: msg.value } }, { hostname: "telegram" });
+      }
       break;
     }
 
@@ -2281,6 +2353,54 @@ async function handleTelegramSubmitFailed(payload, sender) {
   return { ok: true };
 }
 
+async function handleFormSnapshot(payload, sender) {
+  if (!sender?.tab) {
+    throw new Error("FORM_SNAPSHOT: unauthorized");
+  }
+  if (!isSocketOpen()) {
+    return { ok: false, reason: "socket_disconnected" };
+  }
+  fpTelegramTabId = sender.tab.id;
+  socketSend({
+    type: "FORM_SNAPSHOT",
+    payload: payload || {},
+    tabId: sender.tab.id
+  });
+  return { ok: true };
+}
+
+async function handleFormBlocked(payload, sender) {
+  if (!sender?.tab) {
+    throw new Error("FORM_BLOCKED: unauthorized");
+  }
+  if (!isSocketOpen()) {
+    return { ok: false, reason: "socket_disconnected" };
+  }
+  fpTelegramTabId = sender.tab.id;
+  socketSend({
+    type: "FORM_BLOCKED",
+    blocker: payload || {},
+    tabId: sender.tab.id
+  });
+  return { ok: true };
+}
+
+async function handleFieldUpdated(payload, sender) {
+  if (!sender?.tab) {
+    throw new Error("FIELD_UPDATED: unauthorized");
+  }
+  if (!isSocketOpen()) {
+    return { ok: false, reason: "socket_disconnected" };
+  }
+  fpTelegramTabId = sender.tab.id;
+  socketSend({
+    type: "FIELD_UPDATED",
+    ...payload,
+    tabId: sender.tab.id
+  });
+  return { ok: true };
+}
+
 async function initTelegramSocketOnStartup() {
   const cfg = await getTelegramConfig();
   const serverUrlRaw = String(cfg.serverUrl || "").trim();
@@ -2363,6 +2483,9 @@ const BG_ACTION_HANDLERS = {
   [BG_ACTIONS.CONNECT_TELEGRAM]:    handleConnectTelegram,
   [BG_ACTIONS.PAIR_CODE]:           handlePairCode,
   [BG_ACTIONS.GET_TELEGRAM_STATUS]: handleGetTelegramStatus,
+  [TELEGRAM_ACTIONS.FORM_SNAPSHOT]: handleFormSnapshot,
+  [TELEGRAM_ACTIONS.FORM_BLOCKED]:  handleFormBlocked,
+  [TELEGRAM_ACTIONS.FIELD_UPDATED]: handleFieldUpdated,
   [TELEGRAM_ACTIONS.FILL_COMPLETE]: handleTelegramFillComplete,
   [TELEGRAM_ACTIONS.PAGE_COMPLETE]: handleTelegramPageComplete,
   [TELEGRAM_ACTIONS.SUBMITTED]:     handleTelegramSubmitted,

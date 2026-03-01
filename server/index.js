@@ -14,10 +14,8 @@ const BOT_TOKEN = process.env.BOT_TOKEN;
 const PORT = process.env.PORT || 3000;
 const SERVER_URL =
   process.env.SERVER_URL || '';
-const CLAUDE_API_KEY = process.env.CLAUDE_API_KEY ||
+const ANTHROPIC_KEY =
   process.env.ANTHROPIC_API_KEY || '';
-const CLAUDE_MODEL = process.env.CLAUDE_MODEL ||
-  'claude-3-5-haiku-latest';
 
 console.log('[Config] PORT:', PORT);
 console.log('[Config] TOKEN length:',
@@ -132,7 +130,7 @@ function isAnswerableField(field = {}) {
   ].includes(reason);
 }
 
-function buildPageSummary(payload = {}) {
+function buildFillReport(payload = {}) {
   if (payload.reportText) {
     return String(payload.reportText).trim();
   }
@@ -143,11 +141,11 @@ function buildPageSummary(payload = {}) {
   const pageNumber = Number(payload.pageNumber || 0);
   const autoAdvancing = Boolean(payload.autoAdvancing || payload.autoAdvanced);
 
-  let text = "";
+  const errors = Array.isArray(payload.errors) ? payload.errors : [];
+  const co = companyName || pageTitle || "Application";
+  let text = `\uD83D\uDCCB ${co}\n`;
   if (companyName) {
-    text += `\uD83D\uDCCB ${companyName}\n`;
-  } else if (pageTitle) {
-    text += `\uD83D\uDCCB ${pageTitle}\n`;
+    text = `\uD83D\uDCCB ${companyName}\n`;
   }
   if (pageNumber > 1) {
     text += `Page ${pageNumber}\n`;
@@ -156,52 +154,76 @@ function buildPageSummary(payload = {}) {
 
   if (filled.length > 0) {
     filled.forEach((field) => {
-      const val = String(field.value || "").slice(0, 30);
+      let val = String(field.value || "");
+      if (val.length > 30) {
+        val = `${val.slice(0, 27)}...`;
+      }
+      if (/password|ssn|social/i.test(String(field.label || ""))) {
+        val = "******";
+      }
       text += `\u2705 ${field.label}: ${val}\n`;
     });
-  } else {
-    text += "No fields were filled on this page.\n";
   }
 
-  if (autoAdvancing) {
+  if (autoAdvancing && !payload.isLastPage) {
     text += "\n\u23ED Moving to next page...\n";
   }
   if (skipped.length > 0) {
     const pending = skipped.slice(0, 3).map((field) => field.label).join(", ");
     text += `\nNeed input: ${pending}`;
   }
+  if (errors.length > 0) {
+    text += "\n\u26A0\uFE0F Issues found:\n";
+    errors.forEach((err) => {
+      text += `- ${String(err)}\n`;
+    });
+    text += "\nTell me what to fix or reply YES to submit anyway";
+  }
   return text.trim();
 }
 
-async function callAI(prompt) {
-  if (!CLAUDE_API_KEY) return "";
+function safeJsonParse(text) {
+  if (!text) return null;
+  const clean = String(text)
+    .replace(/```json\s*/gi, "")
+    .replace(/```\s*/g, "")
+    .trim();
+  try {
+    return JSON.parse(clean);
+  } catch {
+    return null;
+  }
+}
+
+async function callClaude(systemPrompt, userMessage, maxTokens = 1000) {
+  if (!ANTHROPIC_KEY) {
+    console.log("[Claude] No API key, using fallback");
+    return null;
+  }
   try {
     const response = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
-        "x-api-key": CLAUDE_API_KEY,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json"
+        "Content-Type": "application/json",
+        "x-api-key": ANTHROPIC_KEY,
+        "anthropic-version": "2023-06-01"
       },
       body: JSON.stringify({
-        model: CLAUDE_MODEL,
-        max_tokens: 120,
-        temperature: 0.2,
-        messages: [{ role: "user", content: String(prompt || "") }]
+        model: "claude-haiku-4-5-20251001",
+        max_tokens: maxTokens,
+        system: String(systemPrompt || ""),
+        messages: [{ role: "user", content: String(userMessage || "") }]
       })
     });
-    if (!response.ok) return "";
+    if (!response.ok) {
+      console.error("[Claude] API error:", response.status);
+      return null;
+    }
     const data = await response.json();
-    const out = Array.isArray(data?.content)
-      ? data.content
-        .map((part) => String(part?.text || "").trim())
-        .filter(Boolean)
-        .join(" ")
-      : "";
-    return out.trim();
+    return data?.content?.[0]?.text || null;
   } catch (err) {
-    console.warn("[AI] question generation failed:", err?.message || err);
-    return "";
+    console.error("[Claude] Error:", err?.message || err);
+    return null;
   }
 }
 
@@ -258,20 +280,14 @@ The applicant's profile:
 ${JSON.stringify(profile || {}, null, 2)}
 
 Generate ONE short, natural question to ask the applicant to get this value.
-
 Include the company name for context.
-For yes/no fields, add (Yes/No).
-For dropdowns, list 2-3 key options.
-
-Examples:
-- "Adobe is asking if you've worked there before. Have you? (Yes/No)"
-- "How did you hear about this role at Stripe? Options: LinkedIn, Job Board, Referral, Other"
-- "What salary are you expecting for this role at Google?"
-
-Return ONLY the question, nothing else.
+Return ONLY the question.
   `.trim();
-
-  const response = await callAI(prompt);
+  const response = await callClaude(
+    "You ask concise form questions. Return only plain text.",
+    prompt,
+    180
+  );
   return response?.trim() || templateQuestion(field, companyName);
 }
 
@@ -286,6 +302,459 @@ async function askField(chatId, field, profile, companyName = "") {
   await bot.sendMessage(chatId, question);
 }
 
+function normalizeCompanyKey(companyName = "") {
+  return String(companyName || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+}
+
+function normalizeQuestion(text) {
+  const lower = String(text || "").toLowerCase();
+  if (!lower) return "generic";
+  if (/worked|previously employed|employed by|worked at/.test(lower)) {
+    return "previously_employed";
+  }
+  if (/authorized|work authorization|legally/.test(lower)) {
+    return "work_authorized";
+  }
+  if (/sponsor|sponsorship|visa/.test(lower)) {
+    return "visa_sponsorship";
+  }
+  if (/sms|text/.test(lower)) {
+    return "sms_notifications";
+  }
+  if (/disability/.test(lower)) {
+    return "disability_status";
+  }
+  if (/veteran|military/.test(lower)) {
+    return "veteran_status";
+  }
+  if (/salary|compensation/.test(lower)) {
+    return "salary_expectation";
+  }
+  if (/start date|available/.test(lower)) {
+    return "start_date";
+  }
+  if (/hear about|source|referral/.test(lower)) {
+    return "hear_about_role";
+  }
+  return lower
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 4)
+    .join("_") || "generic";
+}
+
+async function saveAnswer(ws, sessionChatId, field, value, companyName) {
+  const saveKey = field?.id || field?.fieldId || field?.key || field?.fieldKey;
+  if (!saveKey) return;
+  sendWs(ws, {
+    type: "SAVE_PROFILE_FIELD",
+    key: saveKey,
+    value
+  });
+
+  const companyKey = normalizeCompanyKey(companyName);
+  if (companyKey) {
+    sendWs(ws, {
+      type: "SAVE_PROFILE_FIELD",
+      key: `company_${companyKey}_${saveKey}`,
+      value
+    });
+  }
+
+  const pattern = normalizeQuestion(field?.question || field?.label || field?.key);
+  sendWs(ws, {
+    type: "SAVE_PROFILE_FIELD",
+    key: `qa_${pattern}`,
+    value
+  });
+
+  const session = sessions.get(sessionChatId) || {};
+  const profile = session.profile && typeof session.profile === "object"
+    ? { ...session.profile }
+    : {};
+  profile[saveKey] = value;
+  if (companyKey) {
+    profile[`company_${companyKey}_${saveKey}`] = value;
+  }
+  profile[`qa_${pattern}`] = value;
+  session.profile = profile;
+  sessions.set(sessionChatId, session);
+}
+
+async function checkMemory(ws, field, profile, companyName) {
+  const profileObj = profile && typeof profile === "object" ? profile : {};
+  const fieldId = field?.id || field?.fieldId || field?.key || field?.fieldKey || "";
+  const companyKey = normalizeCompanyKey(companyName);
+  if (companyKey && fieldId) {
+    const remembered = profileObj[`company_${companyKey}_${fieldId}`];
+    if (remembered !== undefined) return remembered;
+  }
+  const pattern = normalizeQuestion(field?.question || field?.label || field?.key);
+  const patternAnswer = profileObj[`qa_${pattern}`];
+  if (patternAnswer !== undefined) return patternAnswer;
+  if (fieldId && profileObj[fieldId] !== undefined) {
+    return profileObj[fieldId];
+  }
+  return null;
+}
+
+function profileValueForField(field, profile = {}) {
+  const profileObj = profile && typeof profile === "object"
+    ? profile
+    : {};
+  const label = String(field?.label || "").toLowerCase();
+  const type = String(field?.type || "").toLowerCase();
+  const options = Array.isArray(field?.options) ? field.options : [];
+  const key = field?.key || field?.fieldKey || inferKey(label);
+  const direct = key ? profileObj[key] : undefined;
+  if (direct !== undefined && direct !== null && String(direct).trim() !== "") {
+    return String(direct).trim();
+  }
+
+  if (/first name/.test(label) && profileObj.firstName) return profileObj.firstName;
+  if (/last name/.test(label) && profileObj.lastName) return profileObj.lastName;
+  if (/full name|name/.test(label) && profileObj.fullName) return profileObj.fullName;
+  if (/email/.test(label) && profileObj.email) return profileObj.email;
+  if (/phone/.test(label) && profileObj.phone) return profileObj.phone;
+  if (/linkedin/.test(label) && profileObj.linkedin) return profileObj.linkedin;
+  if (/github/.test(label) && profileObj.github) return profileObj.github;
+  if (/portfolio|website/.test(label) && (profileObj.portfolio || profileObj.website)) {
+    return profileObj.portfolio || profileObj.website;
+  }
+  if (/city/.test(label) && (profileObj.locationCity || profileObj.city)) {
+    return profileObj.locationCity || profileObj.city;
+  }
+  if (/state/.test(label) && (profileObj.locationState || profileObj.state)) {
+    const state = String(profileObj.locationState || profileObj.state);
+    if (/^ca$/i.test(state)) return "California";
+    return state;
+  }
+  if (/country/.test(label) && (profileObj.country || profileObj.locationCountry)) {
+    const countryRaw = String(profileObj.country || profileObj.locationCountry);
+    if (/^us$|^usa$|united states/i.test(countryRaw)) {
+      return "United States of America";
+    }
+    return countryRaw;
+  }
+  if (/country phone code|country code/.test(label) && profileObj.phone) {
+    if (/^\+?1/.test(String(profileObj.phone))) {
+      const us = options.find((opt) => /united states/i.test(opt) && /\+1/.test(opt));
+      if (us) return us;
+    }
+  }
+  if (/phone type/.test(label)) {
+    return "Mobile";
+  }
+  if (/authorized|authorization|legally/.test(label)) {
+    if (profileObj.workAuthorization === true || /yes|true/i.test(String(profileObj.workAuthorization || profileObj.workAuthUS || ""))) {
+      return "Yes";
+    }
+  }
+  if (/sms|marketing/.test(label)) {
+    return "No";
+  }
+  if (/privacy|terms|consent/.test(label) && (type === "checkbox" || type === "radio")) {
+    return "true";
+  }
+  return null;
+}
+
+function buildFallbackPlan(fields = [], profile = {}) {
+  const fillable = [];
+  const needInput = [];
+  const skip = [];
+  for (const field of fields) {
+    const id = String(field?.id || field?.fieldId || "").trim();
+    if (!id) continue;
+    const label = String(field?.label || "").trim() || id;
+    const type = String(field?.type || "text").toLowerCase();
+    const options = Array.isArray(field?.options) ? field.options : [];
+    if (/password|captcha|recaptcha/i.test(label)) {
+      skip.push(id);
+      continue;
+    }
+    const value = profileValueForField(field, profile);
+    if (value !== null && value !== undefined && String(value).trim() !== "") {
+      fillable.push({
+        id,
+        label,
+        value: String(value),
+        confidence: 0.72
+      });
+      continue;
+    }
+    const required = Boolean(field?.required);
+    if (required || options.length > 0) {
+      needInput.push({
+        id,
+        label,
+        type: /yes|no|checkbox|radio/.test(type) ? "yesno" : (options.length > 0 ? "select" : "text"),
+        options: options.slice(0, 6),
+        question: templateQuestion(field, "")
+      });
+    } else {
+      skip.push(id);
+    }
+  }
+  return { fillable, needInput, skip };
+}
+
+async function planFill(snapshot, profile, chatId, ws) {
+  const fields = Array.isArray(snapshot?.fields) ? snapshot.fields : [];
+  const company = String(snapshot?.company || "");
+  const pageTitle = String(snapshot?.pageTitle || "");
+  const url = String(snapshot?.url || "");
+  const fieldList = fields.map((f) => {
+    let desc = `ID: ${f.id}\nLabel: "${f.label}"\nType: ${f.type}\nRequired: ${Boolean(f.required)}`;
+    if (f.options?.length > 0) {
+      desc += `\nOptions: ${f.options.slice(0, 10).join(", ")}`;
+    }
+    if (f.currentValue) {
+      desc += `\nCurrently: ${f.currentValue}`;
+    }
+    return desc;
+  }).join("\n---\n");
+
+  const profileSummary = JSON.stringify(profile || {}, null, 2);
+  const systemPrompt = `
+You are an expert job application assistant. You help fill job application forms accurately and completely.
+You must respond with valid JSON only.
+No explanation, no markdown, just JSON.
+  `.trim();
+  const userMessage = `
+Job Application Form
+Company: ${company || "Unknown"}
+URL: ${url}
+Page: ${pageTitle}
+
+FORM FIELDS:
+${fieldList}
+
+USER PROFILE:
+${profileSummary}
+
+Analyze this form and return JSON:
+{
+  "fillable": [
+    {
+      "id": "field_id",
+      "label": "Field Label",
+      "value": "exact value to fill",
+      "confidence": 0.95
+    }
+  ],
+  "needInput": [
+    {
+      "id": "field_id",
+      "label": "Field Label",
+      "type": "yesno|text|select",
+      "options": ["Yes", "No"],
+      "question": "Natural question to ask user with company context"
+    }
+  ],
+  "skip": ["field_id1", "field_id2"]
+}
+  `.trim();
+
+  let plan = null;
+  const claudeResponse = await callClaude(systemPrompt, userMessage, 2000);
+  if (claudeResponse) {
+    plan = safeJsonParse(claudeResponse);
+    if (plan) {
+      console.log("[Plan] Fillable:", plan.fillable?.length || 0, "NeedInput:", plan.needInput?.length || 0);
+    }
+  }
+  if (!plan) {
+    plan = buildFallbackPlan(fields, profile);
+  }
+  if (!Array.isArray(plan.fillable)) plan.fillable = [];
+  if (!Array.isArray(plan.needInput)) plan.needInput = [];
+  if (!Array.isArray(plan.skip)) plan.skip = [];
+  plan.needInput = plan.needInput.map((field) => ({
+    ...field,
+    question: String(field?.question || templateQuestion(field, company)),
+    options: Array.isArray(field?.options) ? field.options : []
+  }));
+  return plan;
+}
+
+async function executeAnsweredFill(chatId, session) {
+  const answers = Array.isArray(session?.collectedAnswers) ? session.collectedAnswers : [];
+  const ws = sessions.get(chatId)?.ws;
+  if (!isWsOpen(ws)) {
+    await bot.sendMessage(chatId, "Desktop disconnected. Please reconnect.");
+    return;
+  }
+  sendWs(ws, {
+    type: "FILL_WITH_ANSWERS",
+    answers: answers.map((a) => ({
+      id: a?.field?.id || a?.field?.fieldId || "",
+      value: a?.value ?? ""
+    }))
+  });
+  await bot.sendMessage(chatId, "Got all answers. Filling now... \u23F3");
+}
+
+async function askNextQuestion(chatId, session) {
+  const remaining = Array.isArray(session?.fillPlan?.needInput) ? session.fillPlan.needInput : [];
+  const asked = Number(session?.questionsAsked || 0);
+  if (asked >= remaining.length) {
+    await executeAnsweredFill(chatId, session);
+    return;
+  }
+
+  const field = remaining[asked];
+  const ws = session?.ws;
+  const remembered = await checkMemory(
+    ws,
+    field,
+    session.profile || {},
+    session.currentCompany || session.companyName || ""
+  );
+  if (remembered !== null) {
+    session.collectedAnswers = Array.isArray(session.collectedAnswers) ? session.collectedAnswers : [];
+    session.collectedAnswers.push({ field, value: remembered });
+    session.questionsAsked = asked + 1;
+    sessions.set(chatId, session);
+    await askNextQuestion(chatId, session);
+    return;
+  }
+
+  session.questionsAsked = asked + 1;
+  sessions.set(chatId, session);
+  pendingQuestions.set(chatId, {
+    field,
+    isFromPlan: true,
+    companyName: session.currentCompany || "",
+    profile: session.profile || {}
+  });
+  const questionNum = asked + 1;
+  const total = remaining.length;
+  const prefix = total > 1 ? `(${questionNum}/${total}) ` : "";
+  const questionText = String(field?.question || templateQuestion(field, session.currentCompany));
+  await bot.sendMessage(chatId, `${prefix}${questionText}`);
+}
+
+function parseInstructionFallback(instruction) {
+  const text = String(instruction || "").trim();
+  if (!text) return [];
+  const city = text.match(/^city\s+(.+)$/i);
+  if (city) {
+    return [{ fieldLabel: "City", value: city[1].trim(), action: "fill" }];
+  }
+  if (/^no\s+sms$/i.test(text)) {
+    return [{ fieldLabel: "SMS notifications", value: "false", action: "uncheck" }];
+  }
+  const isMatch = text.match(/^(.+?)\s+is\s+(.+)$/i);
+  if (isMatch) {
+    return [{ fieldLabel: isMatch[1].trim(), value: isMatch[2].trim(), action: "fill" }];
+  }
+  const kv = text.match(/^([a-z][a-z0-9\s]{1,40})\s+(.+)$/i);
+  if (kv) {
+    return [{ fieldLabel: kv[1].trim(), value: kv[2].trim(), action: "fill" }];
+  }
+  return [];
+}
+
+async function parseInstruction(instruction, snapshot, profile) {
+  if (!ANTHROPIC_KEY) {
+    return parseInstructionFallback(instruction);
+  }
+  const fields = (snapshot?.fields || [])
+    .map((f) => `"${f.label}" (id:${f.id})`)
+    .join(", ");
+  const systemPrompt = "You parse form fill instructions. Return JSON only. No explanation.";
+  const userMessage = `
+User instruction: "${instruction}"
+
+Available form fields: ${fields}
+
+Return JSON array of updates:
+[
+  {
+    "fieldLabel": "exact field label",
+    "fieldId": "field id if known",
+    "value": "exact value to set",
+    "action": "fill|clear|check|uncheck"
+  }
+]
+
+Examples:
+"City Pleasanton" -> [{"fieldLabel":"City","value":"Pleasanton","action":"fill"}]
+"Haven't worked at Adobe" -> [{"fieldLabel":"Have you been employed by Adobe","value":"No","action":"fill"}]
+"No SMS" -> [{"fieldLabel":"SMS notifications","value":"false","action":"uncheck"}]
+"Country phone +1 United States" -> [{"fieldLabel":"Country Phone Code","value":"United States of America (+1)","action":"fill"}]
+"Salary 130k" -> [{"fieldLabel":"salary","value":"130000","action":"fill"}]
+  `.trim();
+  try {
+    const response = await callClaude(systemPrompt, userMessage, 500);
+    const parsed = safeJsonParse(response);
+    if (Array.isArray(parsed)) return parsed;
+    return parseInstructionFallback(instruction);
+  } catch {
+    return parseInstructionFallback(instruction);
+  }
+}
+
+function interpretAnswerFallback(userText, field) {
+  const text = String(userText || "").trim();
+  if (/^(yes|yep|yeah|sure|true|y)$/i.test(text)) return "Yes";
+  if (/^(no|nope|nah|never|false|n)$/i.test(text)) return "No";
+  return text;
+}
+
+async function interpretAnswer(userText, field) {
+  if (!ANTHROPIC_KEY) {
+    return interpretAnswerFallback(userText, field);
+  }
+  const options = field?.options?.length > 0
+    ? `\nExact options available: ${field.options.join(", ")}`
+    : "";
+  const response = await callClaude(
+    "Convert user answer to exact form field value. Return only the value, nothing else.",
+    `
+Field: "${field?.label || ""}"
+Field type: ${field?.type || "text"}
+${options}
+User answered: "${userText}"
+
+Return the exact value to fill.
+For yes/no: return "Yes" or "No"
+For select: return exact option text
+For text: return cleaned value
+    `.trim(),
+    100
+  );
+  return response?.trim() || interpretAnswerFallback(userText, field);
+}
+
+function isJobUrl(url) {
+  const patterns = [
+    /workday\.com/i,
+    /greenhouse\.io/i,
+    /lever\.co/i,
+    /icims\.com/i,
+    /taleo\.net/i,
+    /myworkdayjobs\.com/i,
+    /jobs\./i,
+    /careers\./i,
+    /apply\./i,
+    /\/jobs\//i,
+    /\/careers\//i,
+    /\/apply\//i,
+    /jobvite\.com/i,
+    /smartrecruiters\.com/i,
+    /ashbyhq\.com/i,
+    /rippling\.com/i
+  ];
+  return patterns.some((pattern) => pattern.test(String(url || "")));
+}
+
 async function showFinalSummary(
   chatId, allFilledFields,
   companyName, session) {
@@ -298,7 +767,7 @@ async function showFinalSummary(
   (allFilledFields || []).forEach((f) => {
     const val = String(f.value || "")
       .substring(0, 25);
-    msg += `- ${f.label}: ${val}\n`;
+    msg += `\u2022 ${f.label}: ${val}\n`;
   });
 
   msg += `\nReady to submit?\n`;
@@ -336,9 +805,12 @@ async function handlePageCompleteMessage(chatId, msg = {}) {
   if (companyName) {
     session.companyName = companyName;
   }
+  if (Array.isArray(msg.errors) && msg.errors.length > 0) {
+    session.lastErrors = msg.errors.slice(0, 5);
+  }
   sessions.set(chatId, session);
 
-  const summaryText = buildPageSummary({
+  const summaryText = buildFillReport({
     ...msg,
     companyName,
     filled,
@@ -480,6 +952,75 @@ wss.on("connection", (ws) => {
           break;
         }
 
+        case "FORM_SNAPSHOT": {
+          if (!sessionChatId) return;
+          const snapshot = msg.payload || {};
+          const session = sessions.get(sessionChatId) || {};
+          const profile = session.profile || {};
+
+          session.currentSnapshot = snapshot;
+          session.currentCompany = snapshot.company || session.currentCompany || "";
+          session.ws = ws;
+          sessions.set(sessionChatId, session);
+
+          console.log("[Snapshot] Received", snapshot?.fields?.length || 0, "fields");
+          const plan = await planFill(snapshot, profile, sessionChatId, ws);
+
+          session.fillPlan = plan;
+          session.collectedAnswers = [];
+          session.allFilledFields = [];
+          session.questionsAsked = 0;
+          session.awaitingSubmitConfirm = false;
+          sessions.set(sessionChatId, session);
+
+          if (!plan.needInput || plan.needInput.length === 0) {
+            sendWs(ws, {
+              type: "EXECUTE_FILL_PLAN",
+              fillable: plan.fillable || [],
+              skipIds: plan.skip || [],
+              waitForAnswers: false
+            });
+            await bot.sendMessage(
+              sessionChatId,
+              `\uD83D\uDCCB ${snapshot.company || "Application"}\nFilling ${plan.fillable?.length || 0} fields...`
+            );
+          } else {
+            sendWs(ws, {
+              type: "EXECUTE_FILL_PLAN",
+              fillable: plan.fillable || [],
+              skipIds: plan.skip || [],
+              waitForAnswers: true
+            });
+            await bot.sendMessage(
+              sessionChatId,
+              `\uD83D\uDCCB ${snapshot.company || "Application"}\n\n` +
+              `Filling ${plan.fillable?.length || 0} fields automatically.\n` +
+              `Need ${plan.needInput.length} answer${plan.needInput.length > 1 ? "s" : ""} first:`
+            );
+            await askNextQuestion(sessionChatId, session);
+          }
+          break;
+        }
+
+        case "FORM_BLOCKED": {
+          if (!sessionChatId) return;
+          const blocker = msg.blocker || msg.payload || {};
+          const blockerMessage = String(blocker.message || "Form is blocked.");
+          await bot.sendMessage(sessionChatId, `\u26A0\uFE0F ${blockerMessage}`);
+          break;
+        }
+
+        case "FIELD_UPDATED": {
+          if (!sessionChatId) return;
+          if (msg.ok === false) {
+            await bot.sendMessage(
+              sessionChatId,
+              `I could not update ${msg.fieldLabel || "that field"}: ${msg.error || "Unknown error"}`
+            );
+          }
+          break;
+        }
+
         case "FILL_COMPLETE": {
           if (!sessionChatId) return;
           await handlePageCompleteMessage(sessionChatId, {
@@ -553,6 +1094,9 @@ bot.onText(/\/fill/, async (msg) => {
   pendingQuestions.delete(chatId);
   session.awaitingSubmitConfirm = false;
   session.allFilledFields = [];
+  session.fillPlan = null;
+  session.collectedAnswers = [];
+  session.questionsAsked = 0;
   sessions.set(chatId, session);
   sendWs(session.ws, { type: "TRIGGER_FILL" });
   await bot.sendMessage(chatId, "Scanning and filling...");
@@ -648,18 +1192,68 @@ bot.on("message", async (msg) => {
       await bot.sendMessage(chatId, "Desktop not connected.");
       return;
     }
-    sendWs(session.ws, {
-      type: "UPDATE_FIELD",
-      instruction: text
-    });
-    await bot.sendMessage(chatId,
-      "Updating... reply YES when ready");
+    const updates = await parseInstruction(
+      text,
+      session.currentSnapshot,
+      session.profile
+    );
+    if (updates?.length > 0) {
+      updates.forEach((update) => {
+        sendWs(session.ws, {
+          type: "UPDATE_FIELD",
+          instruction: text,
+          fieldLabel: update.fieldLabel,
+          fieldId: update.fieldId,
+          value: update.value,
+          action: update.action || "fill"
+        });
+      });
+      const summary = updates
+        .map((update) => `- ${update.fieldLabel}: ${update.value}`)
+        .join("\n");
+      await bot.sendMessage(
+        chatId,
+        `Updating:\n${summary}\n\nReply YES to submit or tell me what else to change`
+      );
+    } else {
+      await bot.sendMessage(
+        chatId,
+        "I couldn't understand that. Try: \"City Pleasanton\" or \"no SMS\" or \"salary 120k\"\n\nReply YES when ready to submit"
+      );
+    }
     return;
   }
 
   if (pendingQuestions.has(chatId)) {
     const pending = pendingQuestions.get(chatId);
     pendingQuestions.delete(chatId);
+
+    if (pending?.isFromPlan) {
+      if (!isWsOpen(session?.ws)) {
+        await bot.sendMessage(chatId, "Desktop not connected.");
+        return;
+      }
+      const field = pending.field || {};
+      const interpreted = await interpretAnswer(trimmed, field);
+      const value = interpreted || trimmed;
+      await saveAnswer(
+        session.ws,
+        chatId,
+        field,
+        value,
+        session.currentCompany || session.companyName || ""
+      );
+
+      session.collectedAnswers = Array.isArray(session.collectedAnswers)
+        ? session.collectedAnswers
+        : [];
+      session.collectedAnswers.push({ field, value });
+      sessions.set(chatId, session);
+
+      await bot.sendMessage(chatId, "\u2705");
+      await askNextQuestion(chatId, session);
+      return;
+    }
 
     const {
       field,
@@ -737,8 +1331,19 @@ bot.on("message", async (msg) => {
   if (urlMatch) {
     const url = urlMatch[0];
     if (isWsOpen(session?.ws)) {
-      sendWs(session.ws, { type: "OPEN_AND_FILL", url });
-      await bot.sendMessage(chatId, "Opening on desktop. Filling automatically.");
+      if (isJobUrl(url)) {
+        await bot.sendMessage(
+          chatId,
+          `\uD83D\uDD17 Opening job application...\n${url}\n\nReading form and planning fill.`
+        );
+        sendWs(session.ws, { type: "OPEN_AND_FILL", url, mode: "smart" });
+      } else {
+        await bot.sendMessage(
+          chatId,
+          `Opening: ${url}\nType "fill" when form is ready.`
+        );
+        sendWs(session.ws, { type: "OPEN_AND_FILL", url, mode: "manual" });
+      }
     } else {
       const s = session || {};
       s.pendingUrl = url;
@@ -753,6 +1358,9 @@ bot.on("message", async (msg) => {
       pendingQuestions.delete(chatId);
       session.awaitingSubmitConfirm = false;
       session.allFilledFields = [];
+      session.fillPlan = null;
+      session.collectedAnswers = [];
+      session.questionsAsked = 0;
       sessions.set(chatId, session);
       sendWs(session.ws, { type: "TRIGGER_FILL" });
       await bot.sendMessage(chatId, "Filling...");

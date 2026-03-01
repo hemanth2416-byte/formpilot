@@ -5,10 +5,11 @@
 import { BUILD_STAMP, BUILD_HASH } from "../shared/buildStamp.js";
 import { registerHandlers } from "./messenger.js";
 import { BG_ACTIONS } from "../shared/constants.js";
-import { runFill, fillField } from "./filler.js";
+import { runFill, fillField, normalizeField, fillAndVerify, scanPageErrors } from "./filler.js";
 import { watchForCaptcha } from "./domWatcher.js";
 import { getEncouragement } from "../shared/encouragement.js";
 import { calculateMinutesSaved } from "../shared/timeUtils.js";
+import { scanAllFields } from "../shared/scanner.js";
 import {
   buildCoverLetterPrompt,
   buildFallbackCoverLetter,
@@ -49,6 +50,11 @@ let fpCurrentPageNumber = 1;
 let fpAllFilledAcrossPages = [];
 let fpLastFillUrl = "";
 let fpLastFillAt = 0;
+let fpPendingPlan = null;
+let fpWaitingForPlan = false;
+let fpWaitingForAnswers = false;
+let fpTriggerFillRequest = null;
+let fpPlanTimer = null;
 
 function normalizeReportText(value) {
   return String(value || "").replace(/\s+/g, " ").trim();
@@ -162,6 +168,151 @@ function reportSkippedField(item = {}) {
   };
 }
 
+function getFieldError(element) {
+  if (!(element instanceof Element)) return "";
+  if (String(element.getAttribute("aria-invalid") || "").toLowerCase() === "true") {
+    const ariaError = normalizeReportText(
+      element.getAttribute("aria-errormessage") ||
+      element.getAttribute("data-error") ||
+      ""
+    );
+    if (ariaError) return ariaError;
+  }
+
+  const roots = [
+    element.closest("label"),
+    element.closest("[role='group']"),
+    element.closest("fieldset"),
+    element.parentElement,
+    element.parentElement?.parentElement
+  ].filter(Boolean);
+
+  for (const root of roots) {
+    const errNode = root.querySelector?.(
+      "[class*='error'],[class*='invalid'],[class*='help-text'],[class*='field-message'],[role='alert']"
+    );
+    const text = normalizeReportText(errNode?.textContent || "");
+    if (text) return text;
+  }
+  return "";
+}
+
+function extractFieldOptions(el, field = {}) {
+  if (Array.isArray(field.options) && field.options.length > 0) {
+    return field.options.slice(0, 20).map((opt) => String(opt).trim()).filter(Boolean);
+  }
+  if (el instanceof HTMLSelectElement) {
+    return Array.from(el.options || [])
+      .map((opt) => normalizeReportText(opt.text || opt.value || ""))
+      .filter(Boolean)
+      .slice(0, 20);
+  }
+  return [];
+}
+
+function extractFormSnapshot() {
+  const scannedRaw = scanAllFields(document);
+  const scanned = Array.isArray(scannedRaw) ? scannedRaw : [];
+  const fields = scanned
+    .map((raw, index) => normalizeField(raw, index))
+    .filter(Boolean)
+    .map((field) => {
+      const el = field.el || field.element || null;
+      const label = normalizeReportText(
+        field.labelText ||
+        field.label ||
+        getElementLabel(el) ||
+        field.name ||
+        field.id ||
+        field.fieldId
+      );
+      const id = normalizeReportText(field.fieldId || field.id || field.name || label);
+      const type = normalizeReportText(field.type || el?.getAttribute?.("type") || el?.tagName || "text");
+      const currentValue = normalizeReportText(
+        el?.value ??
+        el?.textContent ??
+        ""
+      );
+      const placeholder = normalizeReportText(
+        field.placeholder ||
+        el?.getAttribute?.("placeholder") ||
+        ""
+      );
+      const required = Boolean(
+        field.required ||
+        el?.required ||
+        el?.getAttribute?.("aria-required") === "true"
+      );
+      return {
+        id,
+        label: label || id || "Field",
+        type,
+        required,
+        currentValue,
+        options: extractFieldOptions(el, field),
+        placeholder,
+        errorMessage: getFieldError(el),
+        groupName: normalizeReportText(field.groupName || field.name || "")
+      };
+    });
+
+  return {
+    url: window.location.href,
+    company: extractCompanyName(),
+    pageTitle: document.title,
+    pageNumber: Math.max(1, Number(fpCurrentPageNumber || 1)),
+    fields
+  };
+}
+
+function detectBlockers() {
+  const text = String(document.body?.innerText || "");
+  if (
+    document.querySelector("input[type='password']") &&
+    !document.querySelector("input[name*='first'], input[name*='email'][name*='apply']")
+  ) {
+    return {
+      type: "LOGIN",
+      message: "This page requires login. Please log in first then type \"fill\""
+    };
+  }
+
+  if (
+    document.querySelector(
+      ".g-recaptcha, [data-sitekey], iframe[src*='captcha'], iframe[src*='recaptcha']"
+    )
+  ) {
+    return {
+      type: "CAPTCHA",
+      message: "There is a CAPTCHA. Please solve it manually then type \"fill\""
+    };
+  }
+
+  if (/already applied|application received|you have applied/i.test(text)) {
+    return {
+      type: "ALREADY_APPLIED",
+      message: "You may have already applied for this role."
+    };
+  }
+
+  const scanned = scanAllFields(document);
+  const fields = Array.isArray(scanned) ? scanned : [];
+  if (fields.length === 0) {
+    return {
+      type: "NO_FORM",
+      message: "No form fields found. This may not be an application page yet."
+    };
+  }
+
+  return null;
+}
+
+function clearPlanTimer() {
+  if (!fpPlanTimer) return;
+  window.clearTimeout(fpPlanTimer);
+  fpPlanTimer = null;
+}
+
 function findVisibleButton(patterns = []) {
   const buttons = Array.from(
     document.querySelectorAll(
@@ -261,6 +412,30 @@ function parseUpdateInstruction(instruction) {
   };
 }
 
+function toRuntimeField(el, payload = {}) {
+  const normalized = normalizeField({
+    el,
+    fieldId: payload.fieldId || payload.id || payload.key || el?.id || el?.name || "",
+    id: el?.id || payload.fieldId || payload.id || "",
+    name: el?.name || payload.key || "",
+    labelText: payload.fieldLabel || getElementLabel(el) || payload.key || payload.fieldId || "",
+    key: payload.key || "",
+    type: payload.type || el?.getAttribute?.("type") || el?.tagName || "text",
+    required: Boolean(el?.required || el?.getAttribute?.("aria-required") === "true"),
+    options: el instanceof HTMLSelectElement
+      ? Array.from(el.options || []).map((opt) => String(opt.text || opt.value || "").trim()).filter(Boolean)
+      : (Array.isArray(payload.options) ? payload.options : [])
+  });
+  if (normalized) return normalized;
+  return {
+    el,
+    fieldId: payload.fieldId || payload.id || payload.key || "",
+    labelText: payload.fieldLabel || getElementLabel(el) || "Field",
+    key: payload.key || "",
+    type: payload.type || "text"
+  };
+}
+
 async function applyTelegramFillField(payload = {}) {
   const value = payload?.value;
   if (value === null || value === undefined || String(value).trim() === "") {
@@ -271,11 +446,161 @@ async function applyTelegramFillField(payload = {}) {
     return { ok: false, error: "Field not found" };
   }
 
-  const ok = fillField(target, value);
-  if (!ok) {
-    return { ok: false, error: "Could not fill target field" };
+  const field = toRuntimeField(target, payload);
+  const verified = await fillAndVerify(field, value);
+  if (!verified.success) {
+    const fallbackOk = fillField(target, value);
+    if (!fallbackOk) {
+      return {
+        ok: false,
+        error: verified.error || "Could not fill target field",
+        fieldLabel: getElementLabel(target) || payload.fieldLabel || "Field"
+      };
+    }
   }
-  return { ok: true, fieldLabel: getElementLabel(target) || payload.fieldLabel || "Field" };
+  return {
+    ok: true,
+    fieldLabel: getElementLabel(target) || payload.fieldLabel || "Field",
+    actual: verified.actual || String(target.value || "").trim(),
+    error: verified.error || null
+  };
+}
+
+function pickSnapshotFieldMap(snapshot = null) {
+  const map = new Map();
+  const fields = Array.isArray(snapshot?.fields) ? snapshot.fields : [];
+  for (const field of fields) {
+    const id = normalizeReportText(field?.id || "");
+    if (id) map.set(id, field);
+  }
+  return map;
+}
+
+async function executeFillPlan(payload = {}) {
+  clearPlanTimer();
+  const fillable = Array.isArray(payload.fillable) ? payload.fillable : [];
+  const skipIds = Array.isArray(payload.skipIds) ? payload.skipIds.map((id) => normalizeReportText(id)) : [];
+  const waitForAnswers = Boolean(payload.waitForAnswers);
+  const filled = [];
+  const skipped = [];
+  const skipSet = new Set(skipIds.filter(Boolean));
+  const snapshotMap = pickSnapshotFieldMap(fpPendingPlan?.snapshot);
+
+  for (const item of fillable) {
+    const id = normalizeReportText(item?.id || item?.fieldId || "");
+    const label = normalizeReportText(item?.label || snapshotMap.get(id)?.label || "");
+    const result = await applyTelegramFillField({
+      fieldId: id,
+      fieldLabel: label,
+      key: item?.key || "",
+      value: item?.value
+    });
+    if (result.ok) {
+      filled.push({
+        label: result.fieldLabel || label || "Field",
+        value: String(item?.value ?? "").trim()
+      });
+    } else {
+      skipped.push({
+        label: label || id || "Field",
+        key: String(item?.key || ""),
+        reason: result.error || "fill_failed"
+      });
+      if (id) skipSet.add(id);
+    }
+  }
+
+  for (const id of skipSet) {
+    const field = snapshotMap.get(id);
+    skipped.push({
+      label: field?.label || id || "Field",
+      key: field?.key || "",
+      reason: "planned_skip"
+    });
+  }
+
+  fpWaitingForAnswers = waitForAnswers;
+  fpPendingPlan = {
+    ...(fpPendingPlan || {}),
+    waitingForAnswers: waitForAnswers,
+    autoFilled: filled
+  };
+
+  if (!waitForAnswers) {
+    const pageNumber = Math.max(1, Number(fpCurrentPageNumber || 1));
+    await sendTelegramBridgeMessage("TELEGRAM_FILL_COMPLETE", {
+      filled,
+      skipped,
+      aiCount: 0,
+      resumeUploaded: false,
+      pageTitle: document.title,
+      pageNumber,
+      totalPages: pageNumber,
+      autoAdvanced: false,
+      companyName: extractCompanyName(),
+      isLastPage: true,
+      errors: scanPageErrors()
+    });
+    fpPendingPlan = null;
+    fpWaitingForPlan = false;
+  }
+
+  return {
+    ok: true,
+    filled: filled.length,
+    skipped: skipped.length,
+    waitForAnswers
+  };
+}
+
+async function fillWithAnswers(payload = {}) {
+  clearPlanTimer();
+  const answers = Array.isArray(payload.answers) ? payload.answers : [];
+  const snapshotMap = pickSnapshotFieldMap(fpPendingPlan?.snapshot);
+  const filled = Array.isArray(fpPendingPlan?.autoFilled) ? [...fpPendingPlan.autoFilled] : [];
+  const skipped = [];
+
+  for (const answer of answers) {
+    const id = normalizeReportText(answer?.id || answer?.fieldId || "");
+    const field = snapshotMap.get(id);
+    const label = normalizeReportText(answer?.label || field?.label || "");
+    const result = await applyTelegramFillField({
+      fieldId: id,
+      fieldLabel: label,
+      value: answer?.value
+    });
+    if (result.ok) {
+      filled.push({
+        label: result.fieldLabel || label || "Field",
+        value: String(answer?.value ?? "").trim()
+      });
+    } else {
+      skipped.push({
+        label: label || id || "Field",
+        reason: result.error || "fill_failed"
+      });
+    }
+  }
+
+  const pageNumber = Math.max(1, Number(fpCurrentPageNumber || 1));
+  await sendTelegramBridgeMessage("TELEGRAM_FILL_COMPLETE", {
+    filled,
+    skipped,
+    aiCount: 0,
+    resumeUploaded: false,
+    pageTitle: document.title,
+    pageNumber,
+    totalPages: pageNumber,
+    autoAdvanced: false,
+    companyName: extractCompanyName(),
+    isLastPage: true,
+    errors: scanPageErrors()
+  });
+
+  fpPendingPlan = null;
+  fpWaitingForAnswers = false;
+  fpWaitingForPlan = false;
+  return { ok: true, filled: filled.length, skipped: skipped.length };
 }
 
 async function submitFormFromTelegram() {
@@ -342,16 +667,85 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "FORMPILOT_TELEGRAM_TRIGGER_FILL") {
+    (async () => {
+      if (typeof fpTriggerFillRequest !== "function") {
+        sendResponse({ ok: false, error: "Fill trigger not ready" });
+        return;
+      }
+      await fpTriggerFillRequest(false);
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (message.type === "FORMPILOT_TELEGRAM_EXECUTE_FILL_PLAN") {
+    (async () => {
+      const result = await executeFillPlan({
+        fillable: message.fillable,
+        skipIds: message.skipIds,
+        waitForAnswers: message.waitForAnswers
+      });
+      sendResponse(result);
+    })();
+    return true;
+  }
+
+  if (message.type === "FORMPILOT_TELEGRAM_FILL_WITH_ANSWERS") {
+    (async () => {
+      const result = await fillWithAnswers({ answers: message.answers });
+      sendResponse(result);
+    })();
+    return true;
+  }
+
   if (message.type === "FORMPILOT_TELEGRAM_UPDATE_FIELD") {
     (async () => {
-      const parsed = parseUpdateInstruction(message.instruction);
+      let parsed = null;
+      if (message.fieldLabel && message.value !== undefined) {
+        parsed = {
+          fieldLabel: normalizeReportText(message.fieldLabel),
+          value: message.value
+        };
+      } else {
+        parsed = parseUpdateInstruction(message.instruction);
+      }
       if (!parsed) {
         sendResponse({ ok: false, error: "Could not parse update instruction" });
         return;
       }
       const result = await applyTelegramFillField({
+        fieldId: message.fieldId,
         fieldLabel: parsed.fieldLabel,
-        value: parsed.value
+        value: parsed.value,
+        key: message.key
+      });
+      await sendTelegramBridgeMessage("FIELD_UPDATED", {
+        ok: Boolean(result.ok),
+        fieldId: String(message.fieldId || ""),
+        fieldLabel: String(parsed.fieldLabel || ""),
+        value: String(parsed.value ?? ""),
+        error: result.error || null
+      });
+      sendResponse(result);
+    })();
+    return true;
+  }
+
+  if (message.type === "FORMPILOT_TELEGRAM_REFILL_FIELD") {
+    (async () => {
+      const result = await applyTelegramFillField({
+        fieldId: message.fieldId,
+        fieldLabel: message.fieldLabel,
+        key: message.key,
+        value: message.value
+      });
+      await sendTelegramBridgeMessage("FIELD_UPDATED", {
+        ok: Boolean(result.ok),
+        fieldId: String(message.fieldId || ""),
+        fieldLabel: String(message.fieldLabel || result.fieldLabel || ""),
+        value: String(message.value ?? ""),
+        error: result.error || null
       });
       sendResponse(result);
     })();
@@ -2289,6 +2683,9 @@ Just the question, nothing else.`;
   }
 
   async function handleFillResult(result) {
+    fpWaitingForPlan = false;
+    fpWaitingForAnswers = false;
+    clearPlanTimer();
     botState.lastFillResult = result;
     botState.coverLetterSig = result?.coverLetterField?.element || "";
     const totalFilled = result?.filled?.length || 0;
@@ -2415,6 +2812,7 @@ Just the question, nothing else.`;
       completedPageNumber,
       postFillOutcome?.autoAdvanced ? completedPageNumber + 1 : completedPageNumber
     );
+    const pageErrors = scanPageErrors();
 
     await sendTelegramBridgeMessage("TELEGRAM_FILL_COMPLETE", {
       filled: reportFilled,
@@ -2426,7 +2824,8 @@ Just the question, nothing else.`;
       totalPages: estimatedTotalPages,
       autoAdvanced: Boolean(postFillOutcome?.autoAdvanced),
       companyName,
-      isLastPage: Boolean(postFillOutcome?.isLastPage)
+      isLastPage: Boolean(postFillOutcome?.isLastPage),
+      errors: pageErrors
     });
 
     if (postFillOutcome?.handled) {
@@ -2533,6 +2932,53 @@ Just the question, nothing else.`;
       botState.currentSettings = res.settings || {};
       botState.currentRules = res.rules || [];
       triggerFillIframes(res.profile, res.settings || {}, res.rules || [], confirmed);
+      const blocker = detectBlockers();
+      if (blocker) {
+        await sendTelegramBridgeMessage("FORM_BLOCKED", blocker);
+        addBotMessage(`⚠️ ${blocker.message}`);
+        agentState = AgentState.WAITING;
+        return;
+      }
+
+      const snapshot = extractFormSnapshot();
+      fpPendingPlan = {
+        profile: res.profile,
+        settings: res.settings || {},
+        rules: res.rules || [],
+        confirmed: Boolean(confirmed),
+        snapshot,
+        autoFilled: []
+      };
+      const planAck = await sendTelegramBridgeMessage("FORM_SNAPSHOT", snapshot);
+      if (planAck?.ok) {
+        fpWaitingForPlan = true;
+        fpWaitingForAnswers = false;
+        addBotMessage("Planning fill strategy... 🧠");
+        clearPlanTimer();
+        fpPlanTimer = window.setTimeout(async () => {
+          if (!fpWaitingForPlan) return;
+          fpWaitingForPlan = false;
+          fpPendingPlan = null;
+          try {
+            const fallbackResult = await runFill(res.profile, res.settings || {}, res.rules || []);
+            await handleFillResult(fallbackResult);
+            startFieldObserver();
+            const pillTextFallback = shadow.getElementById("fp-pill-text");
+            if (pillTextFallback) {
+              const count = fallbackResult?.filled?.length || 0;
+              pillTextFallback.textContent = count > 0 ? `${count} filled` : "Ready";
+            }
+          } catch (err) {
+            console.warn("[FP] Plan timeout fallback failed:", err?.message || err);
+          }
+        }, 12000);
+        return;
+      }
+
+      fpPendingPlan = null;
+      fpWaitingForPlan = false;
+      fpWaitingForAnswers = false;
+      clearPlanTimer();
       const profileFields =
         res.profile && typeof res.profile.fields === "object"
           ? res.profile.fields
@@ -2575,6 +3021,8 @@ Just the question, nothing else.`;
       observerSuppressedUntil = Date.now() + 600;
     }
   }
+
+  fpTriggerFillRequest = triggerFillWithConfirm;
 
   function openCard() {
     const triggerImg = shadow.getElementById("fp-trigger-img");
