@@ -1,82 +1,48 @@
-// Load .env file if it exists (local dev only).
-// Railway injects variables directly via environment.
+'use strict';
+
 try {
-  require("dotenv").config();
-} catch (e) {
-  console.log("[Config] No dotenv, using system env vars");
-}
+  require('dotenv').config();
+} catch(e) {}
 
-// Read configuration only after dotenv load attempt.
+const express = require('express');
+const { WebSocketServer } = require('ws');
+const TelegramBot = require(
+  'node-telegram-bot-api');
+const http = require('http');
+
+const BOT_TOKEN = process.env.BOT_TOKEN;
 const PORT = process.env.PORT || 3000;
-const SERVER_URL = process.env.SERVER_URL || "";
+const SERVER_URL =
+  process.env.SERVER_URL || '';
 
-function firstNonEmptyEnv(keys) {
-  for (const key of keys) {
-    const raw = process.env[key];
-    if (typeof raw === "string" && raw.trim()) {
-      return { key, value: raw.trim() };
-    }
-  }
-  return { key: "", value: "" };
-}
-
-const tokenKeys = [
-  "BOT_TOKEN",
-  "TELEGRAM_BOT_TOKEN",
-  "TELEGRAM_TOKEN",
-  "TG_BOT_TOKEN",
-  "FORMPILOT_BOT_TOKEN",
-  "TOKEN"
-];
-
-let { key: BOT_TOKEN_SOURCE, value: BOT_TOKEN } = firstNonEmptyEnv(tokenKeys);
-if (!BOT_TOKEN) {
-  const discovered = Object.entries(process.env).find(([k, v]) => {
-    const name = String(k || "").toLowerCase();
-    return /bot.*token|telegram.*token|tg.*token/.test(name) && String(v || "").trim();
-  });
-  if (discovered) {
-    BOT_TOKEN_SOURCE = discovered[0];
-    BOT_TOKEN = String(discovered[1]).trim();
-  }
-}
-
-// Remove accidental wrapping quotes from copied secrets.
-BOT_TOKEN = BOT_TOKEN.replace(/^['"]|['"]$/g, "");
-
-console.log("[Config] PORT:", PORT);
-console.log("[Config] BOT_TOKEN length:", BOT_TOKEN.length);
-console.log("[Config] BOT_TOKEN source:", BOT_TOKEN_SOURCE || "(not found)");
-if (SERVER_URL) {
-  console.log("[Config] SERVER_URL:", SERVER_URL);
-}
+console.log('[Config] PORT:', PORT);
+console.log('[Config] TOKEN length:',
+  (BOT_TOKEN || '').length);
 
 if (!BOT_TOKEN) {
-  console.error("[FATAL] Telegram bot token missing");
-  console.error("Checked keys:", tokenKeys.join(", "));
-  console.error(
-    "Env keys:",
-    Object.keys(process.env)
-      .filter((k) => !k.toLowerCase().includes("npm"))
-      .join(", ")
+  console.error('[FATAL] BOT_TOKEN missing');
+  console.error('[ENV]',
+    JSON.stringify(
+      Object.fromEntries(
+        Object.entries(process.env)
+          .filter(([k]) =>
+            !k.startsWith('npm') &&
+            !k.startsWith('NODE'))
+      )
+    )
   );
   process.exit(1);
 }
 
-const express = require("express");
-const { WebSocketServer } = require("ws");
-const TelegramBot = require("node-telegram-bot-api");
-const http = require("http");
-
 const app = express();
 app.use(express.json());
-
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
-// Create bot with confirmed token.
-const bot = new TelegramBot(BOT_TOKEN, { polling: true });
-console.log("[Bot] Starting with token:", `${BOT_TOKEN.substring(0, 15)}...`);
+const bot = new TelegramBot(
+  BOT_TOKEN, { polling: true });
+
+console.log('[Bot] Created successfully');
 
 // telegramId -> { ws, profile, connectedAt, pendingUrl }
 const sessions = new Map();
@@ -457,21 +423,20 @@ bot.on("message", async (msg) => {
   );
 });
 
-app.get("/", (req, res) => {
+app.get('/', (req, res) => {
   res.json({
-    status: "ok",
-    service: "FormPilot Server",
+    status: 'ok',
+    service: 'FormPilot Server',
     sessions: sessions.size,
-    botActive: !!bot,
     uptime: Math.floor(process.uptime())
   });
 });
 
-app.get("/ping", (req, res) => {
-  res.json({ ok: true, ts: Date.now() });
+app.get('/ping', (req, res) => {
+  res.json({ ok: true });
 });
 
-server.listen(PORT, () => {
-  console.log(`[Server] Running on port ${PORT}`);
-  console.log("[Bot] @FormPilotAssistBot active");
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(
+    `[Server] Listening on port ${PORT}`);
 });
