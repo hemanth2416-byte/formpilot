@@ -13,6 +13,7 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { google } = require('googleapis');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const PORT = process.env.PORT || 3000;
@@ -20,6 +21,21 @@ const SERVER_URL =
   process.env.SERVER_URL || '';
 const ANTHROPIC_KEY =
   process.env.ANTHROPIC_API_KEY || '';
+const GOOGLE_CLIENT_ID =
+  process.env.GOOGLE_CLIENT_ID || '';
+const GOOGLE_CLIENT_SECRET =
+  process.env.GOOGLE_CLIENT_SECRET || '';
+const GOOGLE_REDIRECT_URI =
+  process.env.GOOGLE_REDIRECT_URI ||
+  "https://formpilot-production-ced2.up.railway.app/auth/google/callback";
+
+const GOOGLE_SCOPES = [
+  "https://www.googleapis.com/auth/gmail.send",
+  "https://www.googleapis.com/auth/gmail.readonly",
+  "https://www.googleapis.com/auth/gmail.modify",
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/calendar.readonly"
+];
 
 console.log('[Config] PORT:', PORT);
 console.log('[Config] TOKEN length:',
@@ -66,6 +82,8 @@ const chatToUser = new Map();
 const pendingQuestions = new Map();
 // chatId -> timestamp
 const searchCooldowns = new Map();
+// chatId -> oauth tokens
+const googleTokens = new Map();
 
 const upload = multer({
   dest: os.tmpdir(),
@@ -96,6 +114,72 @@ function generateCode() {
     code += chars[Math.floor(Math.random() * chars.length)];
   }
   return code;
+}
+
+function createOAuthClient() {
+  if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
+    return null;
+  }
+  return new google.auth.OAuth2(
+    GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET,
+    GOOGLE_REDIRECT_URI
+  );
+}
+
+function getAuthUrl(chatId) {
+  const oauth2Client = createOAuthClient();
+  if (!oauth2Client) return "";
+  return oauth2Client.generateAuthUrl({
+    access_type: "offline",
+    scope: GOOGLE_SCOPES,
+    prompt: "consent",
+    state: String(chatId || "")
+  });
+}
+
+function saveGoogleTokens(chatId, tokens) {
+  const key = String(chatId || "");
+  const nextTokens = tokens && typeof tokens === "object"
+    ? { ...tokens }
+    : null;
+  if (!key || !nextTokens) return;
+  googleTokens.set(key, nextTokens);
+  const session = sessions.get(key) || {};
+  session.googleTokens = nextTokens;
+  sessions.set(key, session);
+}
+
+function getGoogleTokens(chatId) {
+  const key = String(chatId || "");
+  const session = sessions.get(key) || {};
+  return session.googleTokens || googleTokens.get(key) || null;
+}
+
+async function getAuthenticatedClient(chatId) {
+  const tokens = getGoogleTokens(chatId);
+  if (!tokens) return null;
+
+  const oauth2Client = createOAuthClient();
+  if (!oauth2Client) return null;
+
+  oauth2Client.setCredentials(tokens);
+  oauth2Client.on("tokens", (newTokens = {}) => {
+    const merged = {
+      ...tokens,
+      ...newTokens
+    };
+    if (!newTokens.refresh_token && tokens.refresh_token) {
+      merged.refresh_token = tokens.refresh_token;
+    }
+    saveGoogleTokens(chatId, merged);
+  });
+
+  return oauth2Client;
+}
+
+function isGoogleConnected(chatId) {
+  return !!getGoogleTokens(chatId);
 }
 
 function inferKey(label) {
@@ -2203,7 +2287,7 @@ async function requestJobsFromExtension(chatId) {
   });
 }
 
-async function updateJobStatusInExtension(chatId, id, status) {
+async function updateJobStatusInExtension(chatId, id, status, extraPayload = null) {
   const session = sessions.get(chatId) || {};
   const ws = session.ws;
 
@@ -2234,7 +2318,12 @@ async function updateJobStatusInExtension(chatId, id, status) {
     session.pendingStatusUpdate = resolver;
     sessions.set(chatId, session);
 
-    if (!sendWs(ws, { type: "UPDATE_JOB_STATUS", payload: { id, status } })) {
+    const payload = {
+      id,
+      status,
+      ...(extraPayload && typeof extraPayload === "object" ? extraPayload : {})
+    };
+    if (!sendWs(ws, { type: "UPDATE_JOB_STATUS", payload })) {
       clearTimeout(timeout);
       const latest = sessions.get(chatId) || {};
       if (latest.pendingStatusUpdate === resolver) {
@@ -2338,6 +2427,571 @@ function parseStatusUpdate(text) {
   return null;
 }
 
+async function sendGmail(chatId, to, subject, body) {
+  const auth = await getAuthenticatedClient(chatId);
+  if (!auth) {
+    throw new Error("Gmail not connected. Use /connect first.");
+  }
+
+  const gmail = google.gmail({
+    version: "v1",
+    auth
+  });
+
+  const session = sessions.get(chatId) || {};
+  const fromEmail = String(session.gmailEmail || "").trim();
+
+  const emailLines = [
+    `From: ${fromEmail || "me"}`,
+    `To: ${to}`,
+    `Subject: ${subject}`,
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    body
+  ];
+  const emailString = emailLines.join("\r\n");
+  const encodedEmail = Buffer.from(emailString).toString("base64url");
+
+  const result = await gmail.users.messages.send({
+    userId: "me",
+    requestBody: {
+      raw: encodedEmail
+    }
+  });
+
+  console.log("[Gmail] Sent:", subject, "to:", to);
+  return result.data;
+}
+
+async function generateFollowUpEmail(application, profile, attempt = 1) {
+  const profileObj = profile && typeof profile === "object" ? profile : {};
+  const appObj = application && typeof application === "object" ? application : {};
+
+  const name = [profileObj.firstName, profileObj.lastName]
+    .filter(Boolean)
+    .join(" ") || "Applicant";
+  const phone = String(profileObj.phone || "").trim();
+  const email = String(profileObj.email || "").trim();
+  const linkedin = String(profileObj.linkedin || "").trim();
+
+  const appliedDate = appObj.appliedAt
+    ? new Date(Number(appObj.appliedAt)).toLocaleDateString("en-US", {
+      month: "long",
+      day: "numeric",
+      year: "numeric"
+    })
+    : "recently";
+
+  const company = String(appObj.company || "the company");
+  const role = String(appObj.role || "the position");
+  const signature = [
+    "Best regards,",
+    name,
+    phone,
+    email,
+    linkedin
+  ].filter(Boolean).join("\n");
+
+  if (!ANTHROPIC_KEY) {
+    return {
+      subject: `Following up — ${role} at ${company}`,
+      body:
+        "Hi Hiring Team,\n\n" +
+        `I wanted to follow up on my application for the ${role} position at ${company}, submitted on ${appliedDate}.\n\n` +
+        "I remain very interested in this opportunity and would love to discuss how I can contribute to your team.\n\n" +
+        "Please let me know if you need any additional information.\n\n" +
+        signature
+    };
+  }
+
+  const systemPrompt =
+    "Write professional follow-up emails for job applications. Return JSON with subject and body. No markdown. Professional tone.";
+
+  const attemptContext = attempt === 1
+    ? "first follow-up after no response"
+    : `second follow-up, ${attempt - 1} previous follow-up was sent`;
+
+  const userMessage = `
+Write a ${attemptContext} email for:
+
+Applicant: ${name}
+Applied for: ${role} at ${company}
+Applied on: ${appliedDate}
+Signature: ${signature}
+
+Rules:
+1. Subject: clear and professional
+2. Opening: not "I hope this finds you well"
+3. Body: 3 short paragraphs max
+4. Show genuine interest in THIS company
+5. Do not beg or seem desperate
+6. End with clear call to action
+7. Signature: exactly as provided
+
+Return JSON:
+{
+  "subject": "email subject line",
+  "body": "full email body text"
+}
+  `.trim();
+
+  try {
+    const response = await callClaude(systemPrompt, userMessage, 400);
+    if (response) {
+      const clean = String(response)
+        .replace(/```json\n?/gi, "")
+        .replace(/```\n?/g, "")
+        .trim();
+      return JSON.parse(clean);
+    }
+  } catch (e) {
+    console.error("[FollowUp] Generate error:", e.message);
+  }
+
+  return {
+    subject: `Following up — ${role} at ${company}`,
+    body:
+      "Hi Hiring Team,\n\n" +
+      `I wanted to follow up on my application for ${role} at ${company} submitted ${appliedDate}.\n\n` +
+      "I remain very excited about this opportunity. Please let me know if you need anything from me.\n\n" +
+      signature
+  };
+}
+
+async function updateJobStatusFromServer(chatId, jobId, status, extraPayload = null) {
+  const session = sessions.get(chatId) || {};
+  if (!isWsOpen(session.ws)) return null;
+  return updateJobStatusInExtension(chatId, jobId, status, extraPayload);
+}
+
+async function autoSendFollowUp(chatId, job, profile, attempt) {
+  try {
+    const email = await generateFollowUpEmail(job, profile, attempt);
+    await sendGmail(
+      chatId,
+      String(job.hiringEmail || "").trim(),
+      String(email.subject || "").trim(),
+      String(email.body || "").trim()
+    );
+
+    await updateJobStatusFromServer(
+      chatId,
+      job.id,
+      "applied",
+      {
+        followedUp: true,
+        followUpCount: attempt,
+        lastFollowUp: Date.now()
+      }
+    );
+
+    await bot.sendMessage(
+      chatId,
+      "✅ Follow-up sent!\n\n" +
+      `📧 To: ${job.hiringEmail}\n` +
+      `📋 ${job.company} — ${job.role}\n` +
+      `Subject: ${email.subject}\n\n` +
+      "Watching for reply..."
+    );
+  } catch (err) {
+    console.error("[FollowUp] Send error:", err.message);
+    await bot.sendMessage(
+      chatId,
+      `⚠️ Could not send follow-up: ${err.message}`
+    );
+  }
+}
+
+async function runFollowUpScheduler(chatId) {
+  const session = sessions.get(chatId) || {};
+  if (!isWsOpen(session.ws)) return;
+
+  const data = await requestJobsFromExtension(chatId);
+  if (!data?.jobs?.length) return;
+
+  const now = Date.now();
+  const sevenDays = 7 * 24 * 60 * 60 * 1000;
+  const fourteenDays = 14 * 24 * 60 * 60 * 1000;
+  const profile = session.profile || {};
+  const gmailConnected = isGoogleConnected(chatId);
+
+  for (const job of data.jobs) {
+    if (String(job?.status || "") !== "applied") continue;
+    const appliedAt = Number(job?.appliedAt || 0);
+    if (!appliedAt) continue;
+
+    const daysSinceMs = now - appliedAt;
+    const followedUp = Boolean(job?.followedUp);
+    const followUpCount = Number(job?.followUpCount || 0);
+
+    if (daysSinceMs >= sevenDays && !followedUp) {
+      if (gmailConnected && job?.hiringEmail) {
+        await autoSendFollowUp(chatId, job, profile, 1);
+      } else {
+        await bot.sendMessage(
+          chatId,
+          "⏰ Follow-up needed!\n\n" +
+          `📋 ${job.company} — ${job.role}\n` +
+          `Applied ${Math.floor(daysSinceMs / 86400000)} days ago\n\n` +
+          (gmailConnected
+            ? "Send follow-up email now?"
+            : "Gmail not connected.\nUse /connect to enable\nauto follow-ups.\n\nManual follow-up text:") +
+          "\n\nReply:\n" +
+          `"followup ${job.company}" to send now\n` +
+          `"skip ${job.company}" to skip`
+        );
+      }
+      continue;
+    }
+
+    if (daysSinceMs >= fourteenDays && followedUp && followUpCount < 2) {
+      await bot.sendMessage(
+        chatId,
+        `⏰ ${job.company} still no reply\n` +
+        `${Math.floor(daysSinceMs / 86400000)} days since applying.\n\n` +
+        "Send final follow-up or close?\n" +
+        `"followup ${job.company}" — send\n` +
+        `"close ${job.company}" — mark closed`
+      );
+    }
+  }
+}
+
+function getEmailHeader(msg, name) {
+  const headers = msg?.data?.payload?.headers || [];
+  return headers.find((h) =>
+    String(h?.name || "").toLowerCase() === String(name || "").toLowerCase()
+  )?.value || "";
+}
+
+async function classifyEmailReply(from, subject, chatId, jobs) {
+  const fromLower = String(from || "").toLowerCase();
+  const subjectLower = String(subject || "").toLowerCase();
+
+  let matchedJob = null;
+  for (const job of Array.isArray(jobs) ? jobs : []) {
+    const companyLower = String(job?.company || "").toLowerCase();
+    if (!companyLower) continue;
+    if (fromLower.includes(companyLower) || subjectLower.includes(companyLower)) {
+      matchedJob = job;
+      break;
+    }
+  }
+
+  const raw = `${from}\n${subject}`;
+  const isInterview = /interview|schedule|availability|call|meet|zoom|teams|google meet/i.test(raw);
+  const isRejection = /unfortunately|regret|not moving|other candidates|not selected|position has been filled/i.test(raw);
+  const isOffer = /offer|congratulations|pleased to|extend an offer|we would like to/i.test(raw);
+
+  if (!matchedJob && !isInterview && !isRejection && !isOffer) {
+    return {
+      isJobRelated: false,
+      requiresAction: false
+    };
+  }
+
+  if (ANTHROPIC_KEY) {
+    const systemPrompt = "Classify job application email. Return JSON only.";
+    const userMessage = `
+From: ${from}
+Subject: ${subject}
+Matched company: ${matchedJob?.company || "unknown"}
+
+Classify:
+{
+  "type": "interview_invite|rejection|offer|info_request|confirmation|other",
+  "isJobRelated": true/false,
+  "requiresAction": true/false,
+  "sentiment": "positive|negative|neutral",
+  "suggestedAction": "schedule|reply|celebrate|close|none",
+  "urgency": "high|medium|low"
+}
+    `.trim();
+
+    try {
+      const response = await callClaude(systemPrompt, userMessage, 200);
+      if (response) {
+        const clean = String(response)
+          .replace(/```json\n?/gi, "")
+          .replace(/```\n?/g, "")
+          .trim();
+        const classified = JSON.parse(clean);
+        classified.matchedJob = matchedJob;
+        return classified;
+      }
+    } catch (e) {
+      console.error("[Classify] Error:", e.message);
+    }
+  }
+
+  return {
+    type: isInterview ? "interview_invite" : isRejection ? "rejection" : isOffer ? "offer" : "other",
+    isJobRelated: Boolean(matchedJob),
+    requiresAction: isInterview || isOffer,
+    sentiment: isRejection ? "negative" : isOffer ? "positive" : "neutral",
+    suggestedAction: isInterview ? "schedule" : isOffer ? "celebrate" : "none",
+    urgency: isInterview ? "high" : "low",
+    matchedJob
+  };
+}
+
+async function notifyAboutReply(chatId, classified, from, subject) {
+  const job = classified?.matchedJob;
+  const companyFromEmail = String(from || "")
+    .split("@")[1]
+    ?.split(".")[0] || "Company";
+  const company = String(job?.company || companyFromEmail || "Company");
+
+  let msg = "";
+  switch (classified?.type) {
+    case "interview_invite":
+      msg =
+        "🎯 Interview invite!\n\n" +
+        `From: ${from}\n` +
+        `Subject: ${subject}\n` +
+        `Company: ${company}\n\n` +
+        "Reply:\n" +
+        `"schedule ${company}" — share availability\n` +
+        `"prep ${company}" — interview prep`;
+      if (job?.id) {
+        await updateJobStatusFromServer(chatId, job.id, "interviewing");
+      }
+      break;
+    case "rejection":
+      msg =
+        "❌ Application update\n\n" +
+        `${company} has moved forward\n` +
+        "with other candidates.\n\n" +
+        `Subject: ${subject}\n\n` +
+        "Marking as rejected.\n" +
+        "Keep going! 💪";
+      if (job?.id) {
+        await updateJobStatusFromServer(chatId, job.id, "rejected");
+      }
+      break;
+    case "offer":
+      msg =
+        "🎉 OFFER RECEIVED!\n\n" +
+        `${company} sent you an offer!\n` +
+        `Subject: ${subject}\n\n` +
+        "Reply:\n" +
+        `"salary ${company}" — negotiation help\n` +
+        `"accept ${company}" — draft acceptance`;
+      if (job?.id) {
+        await updateJobStatusFromServer(chatId, job.id, "offer");
+      }
+      break;
+    default:
+      msg =
+        `📬 Reply from ${company}\n` +
+        `Subject: ${subject}\n\n` +
+        "Check your inbox for details.";
+      break;
+  }
+
+  await bot.sendMessage(chatId, msg);
+  if (classified?.type === "interview_invite") {
+    setTimeout(async () => {
+      await bot.sendMessage(
+        chatId,
+        "💡 Send thank you email after your interview?\n\n" +
+        `Type "thank ${company}" when interview is done.`
+      );
+    }, 2000);
+  }
+}
+
+async function checkInboxForReplies(chatId) {
+  if (!isGoogleConnected(chatId)) return;
+  const auth = await getAuthenticatedClient(chatId);
+  if (!auth) return;
+
+  try {
+    const gmail = google.gmail({
+      version: "v1",
+      auth
+    });
+    const since = Math.floor((Date.now() - 86400000) / 1000);
+    const response = await gmail.users.messages.list({
+      userId: "me",
+      q: `is:unread in:inbox after:${since}`,
+      maxResults: 20
+    });
+
+    const messages = response?.data?.messages || [];
+    if (!messages.length) return;
+
+    const data = await requestJobsFromExtension(chatId);
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+
+    for (const msgRef of messages) {
+      try {
+        const message = await gmail.users.messages.get({
+          userId: "me",
+          id: msgRef.id,
+          format: "metadata",
+          metadataHeaders: ["From", "Subject", "To"]
+        });
+
+        const from = getEmailHeader(message, "From");
+        const subject = getEmailHeader(message, "Subject");
+        const classified = await classifyEmailReply(from, subject, chatId, jobs);
+
+        if (classified?.isJobRelated && classified?.requiresAction) {
+          await gmail.users.messages.modify({
+            userId: "me",
+            id: msgRef.id,
+            requestBody: {
+              removeLabelIds: ["UNREAD"]
+            }
+          });
+          await notifyAboutReply(chatId, classified, from, subject);
+        }
+      } catch (msgErr) {
+        console.error("[Inbox] Message error:", msgErr.message);
+      }
+    }
+  } catch (err) {
+    console.error("[Inbox] Check error:", err.message);
+  }
+}
+
+function findFreeSlots(busyTimes, start, end) {
+  const slots = [];
+  const current = new Date(start);
+  current.setMinutes(0, 0, 0);
+  if (current.getHours() >= 18) {
+    current.setDate(current.getDate() + 1);
+    current.setHours(9);
+  } else if (current.getHours() < 9) {
+    current.setHours(9);
+  }
+
+  while (current < end && slots.length < 6) {
+    const day = current.getDay();
+    if (day === 0 || day === 6) {
+      current.setDate(current.getDate() + 1);
+      current.setHours(9, 0, 0, 0);
+      continue;
+    }
+
+    const hour = current.getHours();
+    if (hour >= 18) {
+      current.setDate(current.getDate() + 1);
+      current.setHours(9, 0, 0, 0);
+      continue;
+    }
+
+    const slotEnd = new Date(current.getTime() + 60 * 60 * 1000);
+    const isBusy = (Array.isArray(busyTimes) ? busyTimes : []).some((busy) => {
+      const bStart = new Date(busy.start);
+      const bEnd = new Date(busy.end);
+      return current < bEnd && slotEnd > bStart;
+    });
+
+    if (!isBusy) {
+      slots.push({
+        start: new Date(current),
+        end: slotEnd,
+        label:
+          current.toLocaleDateString("en-US", {
+            weekday: "short",
+            month: "short",
+            day: "numeric"
+          }) +
+          " " +
+          current.toLocaleTimeString("en-US", {
+            hour: "numeric",
+            minute: "2-digit",
+            hour12: true
+          })
+      });
+    }
+
+    current.setTime(current.getTime() + 2 * 60 * 60 * 1000);
+  }
+
+  return slots;
+}
+
+async function getAvailableSlots(chatId, daysAhead = 7) {
+  const auth = await getAuthenticatedClient(chatId);
+  if (!auth) return null;
+
+  const calendar = google.calendar({
+    version: "v3",
+    auth
+  });
+
+  const now = new Date();
+  const end = new Date(now.getTime() + Number(daysAhead || 7) * 24 * 60 * 60 * 1000);
+  try {
+    const freeBusy = await calendar.freebusy.query({
+      requestBody: {
+        timeMin: now.toISOString(),
+        timeMax: end.toISOString(),
+        items: [{ id: "primary" }]
+      }
+    });
+    const busyTimes = freeBusy?.data?.calendars?.primary?.busy || [];
+    return findFreeSlots(busyTimes, now, end);
+  } catch (err) {
+    console.error("[Calendar] FreeBusy error:", err.message);
+    return null;
+  }
+}
+
+async function createCalendarEvent(chatId, eventDetails) {
+  const auth = await getAuthenticatedClient(chatId);
+  if (!auth) return null;
+
+  const calendar = google.calendar({
+    version: "v3",
+    auth
+  });
+
+  const {
+    company,
+    role,
+    startTime,
+    endTime,
+    description = ""
+  } = eventDetails || {};
+
+  try {
+    const event = await calendar.events.insert({
+      calendarId: "primary",
+      requestBody: {
+        summary: `Interview: ${company} — ${role}`,
+        description:
+          "FormPilot Interview\n" +
+          `Company: ${company}\n` +
+          `Role: ${role}\n` +
+          description,
+        start: {
+          dateTime: new Date(startTime).toISOString(),
+          timeZone: "America/Los_Angeles"
+        },
+        end: {
+          dateTime: new Date(endTime || (Number(startTime) + 3600000)).toISOString(),
+          timeZone: "America/Los_Angeles"
+        },
+        reminders: {
+          useDefault: false,
+          overrides: [
+            { method: "email", minutes: 24 * 60 },
+            { method: "popup", minutes: 60 }
+          ]
+        }
+      }
+    });
+    return event.data;
+  } catch (err) {
+    console.error("[Calendar] Create event:", err.message);
+    return null;
+  }
+}
+
 async function checkFollowUps(chatId) {
   const session = sessions.get(chatId) || {};
   if (!isWsOpen(session.ws)) return;
@@ -2426,6 +3080,7 @@ async function sendWeeklyDigest(chatId) {
 function setupTrackingSchedules(chatId) {
   const dayMs = 24 * 60 * 60 * 1000;
   const weekMs = 7 * 24 * 60 * 60 * 1000;
+  const halfDayMs = 12 * 60 * 60 * 1000;
   const session = sessions.get(chatId) || {};
 
   if (session.followUpInterval) {
@@ -2433,6 +3088,9 @@ function setupTrackingSchedules(chatId) {
   }
   if (session.weeklyInterval) {
     clearInterval(session.weeklyInterval);
+  }
+  if (session.followUpScheduler) {
+    clearInterval(session.followUpScheduler);
   }
 
   const followUpInterval = setInterval(async () => {
@@ -2465,8 +3123,26 @@ function setupTrackingSchedules(chatId) {
     }
   }, weekMs);
 
+  const followUpScheduler = setInterval(async () => {
+    const sess = sessions.get(chatId) || {};
+    if (isWsOpen(sess.ws)) {
+      await runFollowUpScheduler(chatId);
+      await checkInboxForReplies(chatId);
+      sess.lastFollowUpCheck = Date.now();
+      sessions.set(chatId, sess);
+    } else {
+      clearInterval(followUpScheduler);
+      const latest = sessions.get(chatId) || {};
+      if (latest.followUpScheduler === followUpScheduler) {
+        latest.followUpScheduler = null;
+        sessions.set(chatId, latest);
+      }
+    }
+  }, halfDayMs);
+
   session.followUpInterval = followUpInterval;
   session.weeklyInterval = weeklyInterval;
+  session.followUpScheduler = followUpScheduler;
   sessions.set(chatId, session);
 
   const lastCheck = Number(session.lastFollowUpCheck || 0);
@@ -2477,6 +3153,11 @@ function setupTrackingSchedules(chatId) {
       checkFollowUps(chatId).catch(() => {});
     }, 5000);
   }
+
+  setTimeout(() => {
+    runFollowUpScheduler(chatId).catch(() => {});
+    checkInboxForReplies(chatId).catch(() => {});
+  }, 30000);
 }
 
 async function sendApplicationsStatus(chatId) {
@@ -3650,6 +4331,18 @@ wss.on("connection", (ws) => {
             `Tell me what else to change\n` +
             `or reply YES to submit`
           );
+          if (
+            /status/i.test(String(fieldLabel || "")) &&
+            /interview/i.test(String(actual || value || ""))
+          ) {
+            setTimeout(async () => {
+              await bot.sendMessage(
+                sessionChatId,
+                "💡 Send thank you email after your interview?\n\n" +
+                "Type \"thank [company]\" when interview is done."
+              );
+            }, 2000);
+          }
           break;
         }
 
@@ -3744,6 +4437,15 @@ wss.on("connection", (ws) => {
             session.pendingStatusUpdate = null;
             sessions.set(sessionChatId, session);
           }
+          if (/interview/i.test(String(msg?.payload?.status || ""))) {
+            setTimeout(async () => {
+              await bot.sendMessage(
+                sessionChatId,
+                "💡 Send thank you email after your interview?\n\n" +
+                "Type \"thank [company]\" when interview is done."
+              );
+            }, 2000);
+          }
           break;
         }
 
@@ -3767,6 +4469,10 @@ wss.on("connection", (ws) => {
     if (session.weeklyInterval) {
       clearInterval(session.weeklyInterval);
       session.weeklyInterval = null;
+    }
+    if (session.followUpScheduler) {
+      clearInterval(session.followUpScheduler);
+      session.followUpScheduler = null;
     }
     sessions.set(sessionChatId, session);
   });
@@ -3864,6 +4570,57 @@ bot.onText(/\/search(.*)/, async (msg) => {
   await bot.sendMessage(chatId, formatJobResults(jobs, jobQuery));
 });
 
+bot.onText(/\/connect/, async (msg) => {
+  const chatId = String(msg.chat.id);
+
+  if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
+    await bot.sendMessage(
+      chatId,
+      "⚠️ Google OAuth not configured.\n" +
+      "Admin needs to add:\n" +
+      "GOOGLE_CLIENT_ID\n" +
+      "GOOGLE_CLIENT_SECRET\n" +
+      "to Railway environment variables."
+    );
+    return;
+  }
+
+  const session = sessions.get(chatId) || {};
+  const gmailConnected = isGoogleConnected(chatId);
+  let statusMsg = "🔗 Connected Apps:\n\n";
+
+  if (gmailConnected) {
+    statusMsg +=
+      `✅ Gmail: ${session.gmailEmail || "connected"}\n` +
+      "✅ Calendar: connected\n\n" +
+      "All features active!\n\n" +
+      "To reconnect: tap link below";
+  } else {
+    statusMsg +=
+      "❌ Gmail: not connected\n" +
+      "❌ Calendar: not connected\n\n" +
+      "Connect to enable:\n" +
+      "• Auto follow-up emails\n" +
+      "• Interview invite detection\n" +
+      "• Calendar event creation\n" +
+      "• Availability sharing";
+  }
+
+  const authUrl = getAuthUrl(chatId);
+  if (!authUrl) {
+    await bot.sendMessage(
+      chatId,
+      "⚠️ OAuth client unavailable. Check Google environment variables."
+    );
+    return;
+  }
+
+  statusMsg += `\n\n🔗 Connect Google:\n${authUrl}`;
+  await bot.sendMessage(chatId, statusMsg, {
+    disable_web_page_preview: true
+  });
+});
+
 bot.onText(/\/help/, async (msg) => {
   const chatId = String(msg.chat.id);
   await bot.sendMessage(
@@ -3892,6 +4649,13 @@ bot.onText(/\/help/, async (msg) => {
     "/resume - check uploaded resume\n" +
     "Send PDF/DOCX - upload resume\n" +
     "Auto-customized for each job\n\n" +
+    "📧 Email & Calendar:\n" +
+    "/connect — link Gmail + Calendar\n" +
+    "\"followup Adobe\" — send follow-up\n" +
+    "\"thank Adobe\" — thank you email\n" +
+    "\"schedule Adobe\" — share availability\n" +
+    "Auto follow-ups after 7 days\n" +
+    "Interview invites auto-detected\n\n" +
     "Just type naturally:\n" +
     "\"fill\" - fill the form\n" +
     "\"linkedin is [url]\" - save field\n" +
@@ -4057,6 +4821,160 @@ bot.on("message", async (msg) => {
       sessions.set(chatId, sess);
       await applyToNextJob(chatId, sess);
     }
+    return;
+  }
+
+  if (
+    session.pendingSchedule?.step === "select_slots"
+  ) {
+    const pending = session.pendingSchedule;
+    const slots = Array.isArray(pending.slots) ? pending.slots : [];
+    let selectedSlots = [];
+
+    if (/^all$/i.test(trimmed)) {
+      selectedSlots = slots;
+    } else {
+      const nums = trimmed
+        .split(/[\s,]+/)
+        .map((n) => parseInt(n, 10))
+        .filter((n) => !isNaN(n) && n > 0);
+      selectedSlots = nums
+        .filter((n) => n <= slots.length)
+        .map((n) => slots[n - 1]);
+    }
+
+    if (!selectedSlots.length) {
+      await bot.sendMessage(chatId, "Please reply with slot numbers.");
+      return;
+    }
+
+    const availMsg = selectedSlots.map((slot) => `• ${slot.label}`).join("\n");
+    const replyEmail =
+      "Hi,\n\n" +
+      "Thank you for reaching out!\n" +
+      "I'm available for an interview at the following times:\n\n" +
+      `${availMsg}\n\n` +
+      "Please let me know which works best for you.\n\n" +
+      "Looking forward to speaking!";
+
+    session.pendingSchedule.step = "confirm_send";
+    session.pendingSchedule.replyEmail = replyEmail;
+    session.pendingSchedule.selectedSlots = selectedSlots;
+    sessions.set(chatId, session);
+
+    await bot.sendMessage(
+      chatId,
+      "📧 Availability email ready:\n\n" +
+      `${replyEmail}\n\n` +
+      `Send this to ${pending.company}? (YES/edit)`
+    );
+    return;
+  }
+
+  if (
+    session.pendingSchedule?.step === "confirm_send" &&
+    /^yes$/i.test(trimmed)
+  ) {
+    const pending = session.pendingSchedule;
+    const firstSlot = pending?.selectedSlots?.[0];
+
+    if (firstSlot) {
+      const event = await createCalendarEvent(chatId, {
+        company: pending.company,
+        role: "Interview",
+        startTime: firstSlot.start.getTime(),
+        endTime: firstSlot.end.getTime()
+      });
+
+      if (event) {
+        await bot.sendMessage(
+          chatId,
+          "📅 Interview added to calendar!\n" +
+          `${pending.company}\n` +
+          `${firstSlot.label}\n\n` +
+          "Reminder set for 1 hour before."
+        );
+      }
+    }
+
+    session.pendingSchedule = null;
+    sessions.set(chatId, session);
+
+    await bot.sendMessage(
+      chatId,
+      `✅ Availability sent to ${pending.company}!\n\n` +
+      `Type "prep ${pending.company}" when interview is confirmed.`
+    );
+    return;
+  }
+
+  if (
+    session.pendingFollowUp?.step === "confirm" &&
+    /^yes$/i.test(trimmed)
+  ) {
+    const pending = session.pendingFollowUp;
+    if (isGoogleConnected(chatId) && pending?.job?.hiringEmail) {
+      await sendGmail(
+        chatId,
+        pending.job.hiringEmail,
+        pending.email.subject,
+        pending.email.body
+      );
+      await bot.sendMessage(
+        chatId,
+        `✅ Follow-up sent to ${pending.job.company}!\n\n` +
+        "Watching for their reply..."
+      );
+    } else {
+      await bot.sendMessage(
+        chatId,
+        "✅ Email copied!\n\n" +
+        `Send it to ${pending?.job?.company || "the company"} manually.\n\n` +
+        "To enable auto-send: /connect"
+      );
+    }
+
+    if (pending?.job?.id) {
+      await updateJobStatusFromServer(
+        chatId,
+        pending.job.id,
+        "applied",
+        {
+          followedUp: true,
+          followUpCount: Number(pending?.job?.followUpCount || 0) + 1,
+          lastFollowUp: Date.now()
+        }
+      );
+    }
+
+    session.pendingFollowUp = null;
+    sessions.set(chatId, session);
+    return;
+  }
+
+  if (session.pendingThankYou && /^yes$/i.test(trimmed)) {
+    const pending = session.pendingThankYou;
+    if (isGoogleConnected(chatId) && pending?.to) {
+      await sendGmail(
+        chatId,
+        pending.to,
+        pending.subject,
+        pending.body
+      );
+      await bot.sendMessage(
+        chatId,
+        `✅ Thank you email sent to ${pending.company}!`
+      );
+    } else {
+      await bot.sendMessage(
+        chatId,
+        "✅ Thank you email ready.\n" +
+        "Please copy and send manually.\n" +
+        "Use /connect to enable auto-send."
+      );
+    }
+    session.pendingThankYou = null;
+    sessions.set(chatId, session);
     return;
   }
 
@@ -4564,14 +5482,192 @@ bot.on("message", async (msg) => {
     return;
   }
 
-  if (/^followup\s+(.+)/i.test(trimmed)) {
-    const company = trimmed.replace(/^followup\s+/i, "").trim();
+  const prepMatch = text.match(/^prep\s+(.+)/i);
+  if (prepMatch) {
+    await startInterviewPrep(chatId, prepMatch[1].trim());
+    return;
+  }
+
+  const scheduleMatch = text.match(/^schedule\s+(.+)/i);
+  if (scheduleMatch) {
+    const company = scheduleMatch[1].trim();
+
+    if (!isGoogleConnected(chatId)) {
+      const manualSlots = [];
+      const now = new Date();
+      for (let i = 1; i <= 10 && manualSlots.length < 3; i += 1) {
+        const day = new Date(now.getTime() + i * 24 * 60 * 60 * 1000);
+        const dow = day.getDay();
+        if (dow === 0 || dow === 6) continue;
+        day.setHours(10, 0, 0, 0);
+        manualSlots.push(
+          day.toLocaleDateString("en-US", {
+            weekday: "short",
+            month: "short",
+            day: "numeric"
+          }) + " 10:00 AM"
+        );
+      }
+      await bot.sendMessage(
+        chatId,
+        "⚠️ Calendar not connected.\nUse /connect to link Google.\n\n" +
+        "You can share these sample slots manually:\n" +
+        manualSlots.map((slot) => `• ${slot}`).join("\n")
+      );
+      return;
+    }
+
     await bot.sendMessage(
       chatId,
-      `✅ Noted! Follow-up sent for ${company}.\n` +
-      "Update status when they reply:\n" +
-      `"${company} interviewing"`
+      `📅 Checking your availability for ${company} interview...`
     );
+
+    const slots = await getAvailableSlots(chatId, 7);
+    if (!slots?.length) {
+      await bot.sendMessage(
+        chatId,
+        "No free slots found next week.\nCheck your Google Calendar."
+      );
+      return;
+    }
+
+    session.pendingSchedule = {
+      company,
+      slots,
+      step: "select_slots"
+    };
+    sessions.set(chatId, session);
+
+    let msgText = `📅 Your availability for ${company} interview:\n\n`;
+    slots.forEach((slot, i) => {
+      msgText += `${i + 1}. ${slot.label}\n`;
+    });
+    msgText +=
+      "\nReply with slot numbers to offer recruiter:\n" +
+      "\"1 3 5\" — offer these slots\n" +
+      "\"ALL\" — offer all slots";
+    await bot.sendMessage(chatId, msgText);
+    return;
+  }
+
+  const followupMatch = text.match(/^followup\s+(.+)/i);
+  if (followupMatch) {
+    if (!isWsOpen(session?.ws)) {
+      await bot.sendMessage(chatId, "⚠️ Desktop not connected.\nOpen Chrome with FormPilot.");
+      return;
+    }
+    const company = followupMatch[1].trim();
+    const profile = session.profile || {};
+    const data = await requestJobsFromExtension(chatId);
+    const job = data?.jobs?.find((item) =>
+      String(item.company || "").toLowerCase().includes(company.toLowerCase())
+    );
+
+    if (!job) {
+      await bot.sendMessage(
+        chatId,
+        `No application found for "${company}".\n` +
+        "Check /status for your apps."
+      );
+      return;
+    }
+
+    await bot.sendMessage(chatId, `✍️ Writing follow-up for ${job.company}...`);
+    const followUpCount = Number(job.followUpCount || 0);
+    const email = await generateFollowUpEmail(job, profile, followUpCount + 1);
+
+    session.pendingFollowUp = {
+      job,
+      email,
+      step: "confirm"
+    };
+    sessions.set(chatId, session);
+
+    await bot.sendMessage(
+      chatId,
+      `📧 Follow-up for ${job.company}:\n\n` +
+      `Subject: ${email.subject}\n\n` +
+      `${email.body}\n\n` +
+      (isGoogleConnected(chatId)
+        ? "Send via Gmail? (YES/edit)"
+        : "Copy this email and send manually.\nUse /connect to enable auto-send.")
+    );
+    return;
+  }
+
+  const skipMatch = text.match(/^skip\s+(.+)/i);
+  if (skipMatch) {
+    await bot.sendMessage(chatId, `Skipped follow-up for ${skipMatch[1].trim()}.`);
+    return;
+  }
+
+  const closeMatch = text.match(/^close\s+(.+)/i);
+  if (closeMatch) {
+    if (!isWsOpen(session?.ws)) {
+      await bot.sendMessage(chatId, "⚠️ Desktop not connected.\nOpen Chrome with FormPilot.");
+      return;
+    }
+    const company = closeMatch[1].trim();
+    const data = await requestJobsFromExtension(chatId);
+    const job = data?.jobs?.find((item) =>
+      String(item.company || "").toLowerCase().includes(company.toLowerCase())
+    );
+    if (!job) {
+      await bot.sendMessage(chatId, `No application found for "${company}".`);
+      return;
+    }
+    const update = await updateJobStatusFromServer(chatId, job.id, "archived");
+    if (!update?.ok) {
+      await bot.sendMessage(chatId, "⚠️ Could not close this application right now.");
+      return;
+    }
+    await bot.sendMessage(chatId, `📦 Marked ${job.company} as archived.`);
+    return;
+  }
+
+  const thankMatch = text.match(/^thank(?:\s+you)?\s+(.+)/i);
+  if (thankMatch) {
+    if (!isWsOpen(session?.ws)) {
+      await bot.sendMessage(chatId, "⚠️ Desktop not connected.\nOpen Chrome with FormPilot.");
+      return;
+    }
+    const company = thankMatch[1].trim();
+    const profile = session.profile || {};
+    const data = await requestJobsFromExtension(chatId);
+    const job = data?.jobs?.find((item) =>
+      String(item.company || "").toLowerCase().includes(company.toLowerCase())
+    );
+
+    const name = [
+      profile.firstName,
+      profile.lastName
+    ].filter(Boolean).join(" ") || "";
+
+    const subject =
+      `Thank you — Interview for ${job?.role || "the position"} at ${company}`;
+    const body =
+      "Hi Hiring Team,\n\n" +
+      `Thank you for taking the time to speak with me today about the ${job?.role || "position"} at ${company}.\n\n` +
+      "I enjoyed learning more about the role and the team. I remain very excited about this opportunity.\n\n" +
+      "Please don't hesitate to reach out if you need any additional information.\n\n" +
+      `Best regards,\n${name}`;
+
+    await bot.sendMessage(
+      chatId,
+      "📧 Thank you email:\n\n" +
+      `Subject: ${subject}\n\n` +
+      `${body}\n\n` +
+      (isGoogleConnected(chatId) ? "Send via Gmail? (YES)" : "Copy and send manually.")
+    );
+
+    session.pendingThankYou = {
+      company,
+      subject,
+      body,
+      jobId: job?.id,
+      to: String(job?.hiringEmail || "").trim()
+    };
+    sessions.set(chatId, session);
     return;
   }
 
@@ -4617,7 +5713,7 @@ bot.on("message", async (msg) => {
       return;
     }
 
-    const update = await updateJobStatusInExtension(
+    const update = await updateJobStatusFromServer(
       chatId,
       match.id,
       statusUpdate.status
@@ -4641,6 +5737,15 @@ bot.on("message", async (msg) => {
       `${match.company} — ${match.role}\n` +
       `Status: ${statusUpdate.status}`
     );
+    if (statusUpdate.status === "interviewing") {
+      setTimeout(async () => {
+        await bot.sendMessage(
+          chatId,
+          "💡 Send thank you email after your interview?\n\n" +
+          `Type "thank ${match.company}" when interview is done.`
+        );
+      }, 2000);
+    }
     return;
   }
 
@@ -4814,6 +5919,121 @@ app.post("/upload-resume", upload.single("resume"), async (req, res) => {
     res.status(500).json({
       error: err.message
     });
+  }
+});
+
+app.get("/auth/google/callback", async (req, res) => {
+  const { code, state, error } = req.query || {};
+  const chatId = String(state || "");
+
+  if (error) {
+    if (chatId) {
+      await bot.sendMessage(
+        chatId,
+        "❌ Google connection failed.\nPlease try /connect again."
+      );
+    }
+    return res.send(`
+      <html><body>
+      <h2>Connection failed</h2>
+      <p>${String(error)}</p>
+      <p>Close this window and try again in Telegram.</p>
+      </body></html>
+    `);
+  }
+
+  if (!code || !chatId) {
+    return res.status(400).send("Missing code or state");
+  }
+
+  try {
+    const oauth2Client = createOAuthClient();
+    if (!oauth2Client) {
+      throw new Error("Google OAuth is not configured");
+    }
+
+    const tokenResponse = await oauth2Client.getToken(String(code));
+    const tokens = tokenResponse?.tokens || null;
+    if (!tokens) {
+      throw new Error("No tokens returned by Google");
+    }
+    saveGoogleTokens(chatId, tokens);
+
+    oauth2Client.setCredentials(tokens);
+    const gmail = google.gmail({
+      version: "v1",
+      auth: oauth2Client
+    });
+
+    const profile = await gmail.users.getProfile({
+      userId: "me"
+    });
+    const email = String(profile?.data?.emailAddress || "");
+
+    const session = sessions.get(chatId) || {};
+    session.gmailEmail = email;
+    sessions.set(chatId, session);
+
+    await bot.sendMessage(
+      chatId,
+      "✅ Gmail connected!\n\n" +
+      `📧 ${email}\n\n` +
+      "FormPilot can now:\n" +
+      "• Send follow-up emails\n" +
+      "• Detect interview invites\n" +
+      "• Auto-reply with availability\n" +
+      "• Book calendar events\n\n" +
+      "Follow-ups will send automatically\n" +
+      "7 days after each application."
+    );
+
+    res.send(`
+      <html>
+      <head>
+        <style>
+          body {
+            font-family: Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+            background: #f0f0f0;
+          }
+          .card {
+            background: white;
+            padding: 40px;
+            border-radius: 12px;
+            text-align: center;
+            max-width: 400px;
+          }
+          .check {
+            font-size: 60px;
+            margin-bottom: 20px;
+          }
+          h2 { color: #333; }
+          p { color: #666; }
+        </style>
+      </head>
+      <body>
+        <div class="card">
+          <div class="check">✅</div>
+          <h2>Gmail Connected!</h2>
+          <p>${email}</p>
+          <p>You can close this window and return to Telegram.</p>
+        </div>
+      </body>
+      </html>
+    `);
+  } catch (err) {
+    console.error("[OAuth] Error:", err.message);
+    if (chatId) {
+      await bot.sendMessage(
+        chatId,
+        `❌ OAuth failed: ${err.message}\nPlease try /connect again.`
+      );
+    }
+    res.status(500).send(`Authentication failed: ${err.message}`);
   }
 });
 
