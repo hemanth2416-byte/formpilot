@@ -30,6 +30,7 @@ const TELEGRAM_ACTIONS = {
   FORM_SNAPSHOT: "FORM_SNAPSHOT",
   FORM_BLOCKED: "FORM_BLOCKED",
   FIELD_UPDATED: "FIELD_UPDATED",
+  FIELD_UPDATE_FAILED: "FIELD_UPDATE_FAILED",
   SUBMITTED: "TELEGRAM_SUBMITTED",
   SUBMIT_FAILED: "TELEGRAM_SUBMIT_FAILED"
 };
@@ -2395,7 +2396,23 @@ async function handleFieldUpdated(payload, sender) {
   fpTelegramTabId = sender.tab.id;
   socketSend({
     type: "FIELD_UPDATED",
-    ...payload,
+    payload: payload || {},
+    tabId: sender.tab.id
+  });
+  return { ok: true };
+}
+
+async function handleFieldUpdateFailed(payload, sender) {
+  if (!sender?.tab) {
+    throw new Error("FIELD_UPDATE_FAILED: unauthorized");
+  }
+  if (!isSocketOpen()) {
+    return { ok: false, reason: "socket_disconnected" };
+  }
+  fpTelegramTabId = sender.tab.id;
+  socketSend({
+    type: "FIELD_UPDATE_FAILED",
+    payload: payload || {},
     tabId: sender.tab.id
   });
   return { ok: true };
@@ -2486,6 +2503,7 @@ const BG_ACTION_HANDLERS = {
   [TELEGRAM_ACTIONS.FORM_SNAPSHOT]: handleFormSnapshot,
   [TELEGRAM_ACTIONS.FORM_BLOCKED]:  handleFormBlocked,
   [TELEGRAM_ACTIONS.FIELD_UPDATED]: handleFieldUpdated,
+  [TELEGRAM_ACTIONS.FIELD_UPDATE_FAILED]: handleFieldUpdateFailed,
   [TELEGRAM_ACTIONS.FILL_COMPLETE]: handleTelegramFillComplete,
   [TELEGRAM_ACTIONS.PAGE_COMPLETE]: handleTelegramPageComplete,
   [TELEGRAM_ACTIONS.SUBMITTED]:     handleTelegramSubmitted,

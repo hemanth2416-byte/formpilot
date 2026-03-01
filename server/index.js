@@ -1011,13 +1011,43 @@ wss.on("connection", (ws) => {
         }
 
         case "FIELD_UPDATED": {
-          if (!sessionChatId) return;
-          if (msg.ok === false) {
-            await bot.sendMessage(
-              sessionChatId,
-              `I could not update ${msg.fieldLabel || "that field"}: ${msg.error || "Unknown error"}`
-            );
+          if (!sessionChatId) break;
+          const {
+            fieldLabel = "Field",
+            value = "",
+            actual = ""
+          } = msg.payload || msg || {};
+
+          const displayVal = String(actual || value).substring(0, 30);
+          const session = sessions.get(sessionChatId) || {};
+          if (session) {
+            sessions.set(sessionChatId, session);
           }
+
+          await bot.sendMessage(
+            sessionChatId,
+            `✅ ${fieldLabel} → ${displayVal}\n\n` +
+            `Tell me what else to change\n` +
+            `or reply YES to submit`
+          );
+          break;
+        }
+
+        case "FIELD_UPDATE_FAILED": {
+          if (!sessionChatId) break;
+          const {
+            fieldLabel = "Field",
+            reason = "Not found"
+          } = msg.payload || msg || {};
+
+          await bot.sendMessage(
+            sessionChatId,
+            `⚠️ Could not update "${fieldLabel}"\n` +
+            `Reason: ${reason}\n\n` +
+            `Try being more specific:\n` +
+            `"City: Pleasanton"\n` +
+            `"First Name: Hemanth"`
+          );
           break;
         }
 

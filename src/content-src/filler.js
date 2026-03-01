@@ -169,10 +169,13 @@ const COUNTRY_ALIASES = {
   us: "United States of America",
   "united states": "United States of America",
   "u.s.": "United States of America",
+  "u.s.a.": "United States of America",
   "u.s.a": "United States of America",
   america: "United States of America",
   uk: "United Kingdom",
+  "great britain": "United Kingdom",
   uae: "United Arab Emirates",
+  emirates: "United Arab Emirates",
   india: "India"
 };
 
@@ -203,29 +206,43 @@ const PHONE_TYPE_ALIASES = {
   mobile: "Mobile",
   cell: "Mobile",
   cellular: "Mobile",
+  "cell phone": "Mobile",
   iphone: "Mobile",
   android: "Mobile",
+  smartphone: "Mobile",
   work: "Work",
   office: "Work",
+  business: "Work",
   home: "Personal",
-  personal: "Personal"
+  personal: "Personal",
+  landline: "Personal"
 };
 
-function resolveAlias(value, options = []) {
-  const lower = normalizeOptionText(value);
-  if (!lower) return null;
-  const alias = COUNTRY_ALIASES[lower] || STATE_ALIASES[lower] || PHONE_TYPE_ALIASES[lower];
-  if (!alias) return null;
-  const normalizedAlias = normalizeOptionText(alias);
-  return options.find((opt) => {
-    const optText = normalizeOptionText(opt?.text || opt?.textContent || "");
-    const optValue = normalizeOptionText(opt?.value || "");
-    return (
-      optText.includes(normalizedAlias) ||
-      normalizedAlias.includes(optText) ||
-      optValue === normalizedAlias
-    );
-  }) || null;
+function resolveAlias(value, options) {
+  if (!value || !options?.length) return null;
+
+  const lower = String(value).toLowerCase().trim();
+
+  const resolved = COUNTRY_ALIASES[lower] || STATE_ALIASES[lower] || PHONE_TYPE_ALIASES[lower] || null;
+
+  if (!resolved) return null;
+
+  const exact = options.find((o) =>
+    String(o).toLowerCase().trim() === resolved.toLowerCase().trim()
+  );
+  if (exact) return exact;
+
+  const startsWith = options.find((o) =>
+    String(o).toLowerCase().trim().startsWith(resolved.toLowerCase().trim())
+  );
+  if (startsWith) return startsWith;
+
+  const contains = options.find((o) =>
+    String(o).toLowerCase().includes(resolved.toLowerCase())
+  );
+  if (contains) return contains;
+
+  return null;
 }
 
 function isPlaceholderOption(option) {
@@ -247,6 +264,62 @@ function applyOption(el, option) {
   el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
   el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
   return true;
+}
+
+function selectOptionByText(el, text) {
+  if (!el || !text) return false;
+  const normalizedText = normalizeOptionText(text);
+  const options = Array.from(el.options || []);
+  if (options.length === 0) return false;
+
+  let matched = options.find((option) =>
+    normalizeOptionText(option?.text || option?.textContent || "") === normalizedText
+  );
+  if (!matched) {
+    matched = options.find((option) =>
+      normalizeOptionText(option?.text || option?.textContent || "").startsWith(normalizedText)
+    );
+  }
+  if (!matched) {
+    matched = options.find((option) =>
+      normalizeOptionText(option?.text || option?.textContent || "").includes(normalizedText)
+    );
+  }
+
+  if (!matched) return false;
+  return applyOption(el, matched);
+}
+
+function selectPhoneCode(profileValue, options) {
+  if (!options?.length) return null;
+
+  const valueText = String(profileValue || "").trim();
+  const isUS = !valueText ||
+    /^\+?1/.test(valueText) ||
+    /^(\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4})$/.test(valueText);
+
+  if (isUS) {
+    const usOption = options.find((o) => {
+      const lower = String(o).toLowerCase();
+      return (
+        lower.includes("united states") &&
+        lower.includes("+1") &&
+        !lower.includes("samoa") &&
+        !lower.includes("minor") &&
+        !lower.includes("outlying")
+      );
+    });
+    if (usOption) return usOption;
+  }
+
+  const match = options.find((o) => String(o).includes(String(profileValue || "")));
+  if (match) return match;
+
+  return null;
+}
+
+function looksLikePhoneNumber(value) {
+  return /^[\+\d\s\-\(\)]{7,}$/.test(String(value || "").trim());
 }
 
 function isUnitedStatesHint(value) {
@@ -286,8 +359,16 @@ function findMatchingOption(options, value, fieldLabel = "") {
   );
   if (match) return match;
 
-  match = resolveAlias(value, options);
-  if (match) return match;
+  const aliasMatch = resolveAlias(
+    value,
+    options
+      .map((o) => String(o?.text || o?.textContent || "").trim())
+      .filter(Boolean)
+  );
+  if (aliasMatch) {
+    match = options.find((o) => normalizeOptionText(o?.text || o?.textContent || "") === normalizeOptionText(aliasMatch));
+    if (match) return match;
+  }
 
   match = options.find((o) => normalizeOptionText(o.text).startsWith(normalizedValue));
   if (match) return match;
@@ -392,7 +473,45 @@ async function fillSelect(el, resolvedValue, profile, fieldLabel, aiEnabled) {
   const options = Array.from(el.options).filter((o) => !isPlaceholderOption(o));
   if (options.length === 0) return false;
 
+  const optionTexts = options
+    .map((o) => String(o.text || o.textContent || "").trim())
+    .filter(Boolean);
+  const label = String(fieldLabel || "");
+  const isPhoneCodeField = /country.*phone.*code|phone.*country.*code|country.*code|dialing.*code|phone.*code/i.test(label);
+  const isDeviceTypeField = /phone.*device.*type|device.*type|phone.*type|type.*phone/i.test(label);
+  const profileData = profile?.fields && typeof profile.fields === "object"
+    ? profile.fields
+    : (profile || {});
+  const profilePhone = profileData.phone || profileData.phoneNumber || "";
+
+  if (isPhoneCodeField) {
+    const selected = selectPhoneCode(profilePhone, optionTexts);
+    if (selected) {
+      return selectOptionByText(el, selected);
+    }
+  }
+
+  if (isDeviceTypeField) {
+    const mobileOption = optionTexts.find((o) => String(o).toLowerCase().includes("mobile"));
+    if (mobileOption) {
+      return selectOptionByText(el, mobileOption);
+    }
+  }
+
+  if (looksLikePhoneNumber(resolvedValue) && !isPhoneCodeField) {
+    const aliased = resolveAlias("mobile", optionTexts);
+    if (aliased) {
+      return selectOptionByText(el, aliased);
+    }
+    return false;
+  }
+
   if (resolvedValue != null && String(resolvedValue).trim() !== "") {
+    const aliasResolved = resolveAlias(resolvedValue, optionTexts);
+    if (aliasResolved) {
+      return selectOptionByText(el, aliasResolved);
+    }
+
     let match = findMatchingOption(options, resolvedValue, fieldLabel);
     if (match) return applyOption(el, match);
 
@@ -405,13 +524,10 @@ async function fillSelect(el, resolvedValue, profile, fieldLabel, aiEnabled) {
 
   if (!aiEnabled) return false;
 
-  const optionTexts = options
-    .map((o) => String(o.text || o.textContent || "").trim())
-    .filter(Boolean)
-    .slice(0, 50);
-  if (optionTexts.length === 0) return false;
+  const aiOptionTexts = optionTexts.slice(0, 50);
+  if (aiOptionTexts.length === 0) return false;
 
-  const prompt = buildDropdownPrompt(fieldLabel, optionTexts, resolvedValue, profile);
+  const prompt = buildDropdownPrompt(fieldLabel, aiOptionTexts, resolvedValue, profile);
   try {
     const aiChoice = await withTimeout(callAIForDropdown(prompt), 4000, null);
     if (!aiChoice) return false;

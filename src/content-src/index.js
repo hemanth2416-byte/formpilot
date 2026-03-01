@@ -72,69 +72,95 @@ function titleCaseToken(input) {
 
 function extractCompanyName() {
   try {
-    const title = normalizeReportText(document.title);
-    const hostname = String(window.location.hostname || "").toLowerCase();
-    const pathname = String(window.location.pathname || "");
+    const hostname = String(window.location.hostname || "").toLowerCase().trim();
+    const pathname = String(window.location.pathname || "").toLowerCase().trim();
+    const title = String(document.title || "").trim();
 
-    const titleMatchers = [
-      /\bat\s+([A-Z][A-Za-z0-9&.' -]{1,60})/i,
-      /\bwith\s+([A-Z][A-Za-z0-9&.' -]{1,60})/i,
-      /^([A-Z][A-Za-z0-9&.' -]{1,60})\s*(?:careers?|jobs?|application|hiring)/i,
-      /(?:careers?|jobs?)\s*(?:at|with)\s*([A-Z][A-Za-z0-9&.' -]{1,60})/i
+    function toCompanyName(slug) {
+      if (!slug) return "";
+      return slug
+        .split(/[-_]/)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(" ")
+        .trim();
+    }
+
+    const workdayMatch = hostname.match(/^([a-z0-9-]+)\.(?:wd\d+\.)?myworkdayjobs\.com$/);
+    if (workdayMatch?.[1]) {
+      return toCompanyName(workdayMatch[1]);
+    }
+
+    const careersSubdomain = hostname.match(/^(?:careers?|jobs?|apply)\.([a-z0-9-]+)\.(?:com|io|co|net|org)$/);
+    if (careersSubdomain?.[1]) {
+      return toCompanyName(careersSubdomain[1]);
+    }
+
+    if (hostname.includes("lever.co")) {
+      const leverPath = pathname.match(/^\/([a-z0-9-]+)/);
+      if (leverPath?.[1]) {
+        return toCompanyName(leverPath[1]);
+      }
+    }
+
+    if (hostname.includes("greenhouse.io")) {
+      const ghPath = pathname.match(/^\/([a-z0-9-]+)/);
+      if (ghPath?.[1]) {
+        return toCompanyName(ghPath[1]);
+      }
+    }
+
+    const icimsMatch = hostname.match(/^([a-z0-9-]+)\.icims\.com$/);
+    if (icimsMatch?.[1]) {
+      return toCompanyName(icimsMatch[1]);
+    }
+
+    const taleoMatch = hostname.match(/^([a-z0-9-]+)\.taleo\.net$/);
+    if (taleoMatch?.[1]) {
+      return toCompanyName(taleoMatch[1]);
+    }
+
+    if (hostname.includes("ashbyhq.com")) {
+      const ashbyPath = pathname.match(/^\/([a-z0-9-]+)/);
+      if (ashbyPath?.[1]) {
+        return toCompanyName(ashbyPath[1]);
+      }
+    }
+
+    const domainCompany = hostname.match(/^(?:www\.)?([a-z0-9-]+)\.(?:com|io|co|net|org|jobs)$/);
+    if (
+      domainCompany?.[1] &&
+      (
+        pathname.startsWith("/job") ||
+        pathname.startsWith("/career") ||
+        pathname.startsWith("/apply") ||
+        hostname.endsWith(".jobs")
+      )
+    ) {
+      const name = domainCompany[1];
+      if (!["www", "jobs", "careers", "apply", "work"].includes(name)) {
+        return toCompanyName(name);
+      }
+    }
+
+    const titlePatterns = [
+      /\bat\s+([A-Z][A-Za-z0-9&.'\s-]{1,40}?)(?:\s*[-|,]|\s*$)/,
+      /^([A-Z][A-Za-z0-9&.'\s-]{1,40}?)\s*(?:careers?|jobs?|hiring)/i,
+      /(?:careers?|jobs?)\s*[-|at]\s*([A-Z][A-Za-z0-9&.'\s-]{1,40})/i
     ];
-    for (const pattern of titleMatchers) {
+    for (const pattern of titlePatterns) {
       const match = title.match(pattern);
       if (match?.[1]) {
-        return normalizeReportText(match[1]);
+        const name = match[1].trim();
+        if (name.length > 1 && name.length < 40) {
+          return name;
+        }
       }
     }
 
-    const workdayMatch = hostname.match(/^([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com$/i)
-      || hostname.match(/^([a-z0-9-]+)\.myworkdayjobs\.com$/i);
-    if (workdayMatch?.[1]) {
-      return titleCaseToken(workdayMatch[1]);
-    }
-
-    const leverMatch = hostname.match(/^jobs\.lever\.co$/i) && pathname.split("/").filter(Boolean)[0];
-    if (leverMatch) {
-      return titleCaseToken(leverMatch);
-    }
-
-    const greenhouseMatch =
-      ((hostname.includes("greenhouse.io") || hostname.includes("greenhouse.com"))
-        && pathname.split("/").filter(Boolean)[0])
-      || (hostname.match(/^boards\.greenhouse\.io$/i) && pathname.split("/").filter(Boolean)[0]);
-    if (greenhouseMatch) {
-      return titleCaseToken(greenhouseMatch);
-    }
-
-    const hostParts = hostname.split(".").filter(Boolean);
-    if (hostParts.length > 0) {
-      const blocked = new Set([
-        "www",
-        "jobs",
-        "careers",
-        "boards",
-        "apply",
-        "app",
-        "myworkdayjobs",
-        "wd1",
-        "wd2",
-        "wd3",
-        "wd4",
-        "wd5",
-        "wd10"
-      ]);
-      for (const part of hostParts) {
-        if (blocked.has(part)) continue;
-        if (part.length < 2) continue;
-        return titleCaseToken(part);
-      }
-    }
+    return "";
   } catch {
-    // ignore
+    return "";
   }
-  return "";
 }
 
 function sendTelegramBridgeMessage(action, payload = {}) {
@@ -701,33 +727,114 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === "FORMPILOT_TELEGRAM_UPDATE_FIELD") {
     (async () => {
-      let parsed = null;
-      if (message.fieldLabel && message.value !== undefined) {
-        parsed = {
-          fieldLabel: normalizeReportText(message.fieldLabel),
-          value: message.value
-        };
-      } else {
-        parsed = parseUpdateInstruction(message.instruction);
+      const {
+        fieldLabel = "",
+        fieldId = "",
+        value = "",
+        action = "fill"
+      } = message;
+
+      try {
+        const allFields = scanAllFields(document).map((f, idx) => normalizeField(f, idx)).filter(Boolean);
+
+        let target = allFields.find((f) =>
+          f.id === fieldId ||
+          f.fieldKey === fieldId ||
+          f.fieldId === fieldId ||
+          f.key === fieldId
+        );
+
+        if (!target && fieldLabel) {
+          const labelLow = fieldLabel.toLowerCase().trim();
+          target = allFields.find((f) =>
+            String(f.label || f.labelText || "").toLowerCase().trim() === labelLow
+          );
+        }
+
+        if (!target && fieldLabel) {
+          const labelLow = fieldLabel.toLowerCase().trim();
+          target = allFields.find((f) => {
+            const current = String(f.label || f.labelText || "").toLowerCase();
+            return current.includes(labelLow) || labelLow.includes(current.trim());
+          });
+        }
+
+        if (!target && fieldLabel) {
+          const labelLow = fieldLabel.toLowerCase().trim();
+          target = allFields.find((f) =>
+            String(f.el?.placeholder || f.placeholder || "").toLowerCase().includes(labelLow)
+          );
+        }
+
+        if (!target) {
+          await chrome.runtime.sendMessage({
+            type: "FP_BG",
+            action: "FIELD_UPDATE_FAILED",
+            payload: {
+              fieldLabel,
+              reason: "Field not found on current page"
+            }
+          });
+          sendResponse({ ok: false, error: "Field not found on current page" });
+          return;
+        }
+
+        let fillValue = value;
+        if (action === "uncheck" || value === "false" || value === false) {
+          fillValue = false;
+        }
+        if (action === "check" || value === "true" || value === true) {
+          fillValue = true;
+        }
+
+        const el = target.el || target.element || null;
+        if (!el) {
+          throw new Error("Target element missing");
+        }
+
+        const filled = await Promise.resolve(fillField(el, fillValue));
+        if (!filled) {
+          throw new Error("Could not fill target field");
+        }
+
+        await new Promise((r) => setTimeout(r, 300));
+
+        const actual =
+          el?.value ||
+          el?.textContent?.trim() ||
+          el?.getAttribute("value") ||
+          String(fillValue);
+
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+
+        await chrome.runtime.sendMessage({
+          type: "FP_BG",
+          action: "FIELD_UPDATED",
+          payload: {
+            fieldLabel: target.label || target.labelText || fieldLabel,
+            value: fillValue,
+            actual: String(actual).substring(0, 50),
+            success: true
+          }
+        });
+
+        sendResponse({
+          ok: true,
+          fieldLabel: target.label || target.labelText || fieldLabel,
+          actual: String(actual).substring(0, 50)
+        });
+      } catch (err) {
+        await chrome.runtime.sendMessage({
+          type: "FP_BG",
+          action: "FIELD_UPDATE_FAILED",
+          payload: {
+            fieldLabel,
+            reason: err?.message || "Unknown error"
+          }
+        });
+        sendResponse({ ok: false, error: err?.message || "Unknown error" });
       }
-      if (!parsed) {
-        sendResponse({ ok: false, error: "Could not parse update instruction" });
-        return;
-      }
-      const result = await applyTelegramFillField({
-        fieldId: message.fieldId,
-        fieldLabel: parsed.fieldLabel,
-        value: parsed.value,
-        key: message.key
-      });
-      await sendTelegramBridgeMessage("FIELD_UPDATED", {
-        ok: Boolean(result.ok),
-        fieldId: String(message.fieldId || ""),
-        fieldLabel: String(parsed.fieldLabel || ""),
-        value: String(parsed.value ?? ""),
-        error: result.error || null
-      });
-      sendResponse(result);
     })();
     return true;
   }
