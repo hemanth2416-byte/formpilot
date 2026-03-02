@@ -9,6 +9,8 @@ const { WebSocketServer } = require('ws');
 const TelegramBot = require(
   'node-telegram-bot-api');
 const http = require('http');
+const cors = require('cors');
+const crypto = require('crypto');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -58,6 +60,16 @@ if (!BOT_TOKEN) {
 
 const app = express();
 app.use(express.json());
+app.use(cors({
+  origin: [
+    'http://localhost:5173',
+    'http://localhost:3000',
+    'https://formpilot.ai',
+    'https://www.formpilot.ai',
+    /https:\/\/.*\.vercel\.app$/
+  ],
+  credentials: true
+}));
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
@@ -84,6 +96,8 @@ const pendingQuestions = new Map();
 const searchCooldowns = new Map();
 // chatId -> oauth tokens
 const googleTokens = new Map();
+// token -> chatId
+const authTokens = new Map();
 
 const upload = multer({
   dest: os.tmpdir(),
@@ -114,6 +128,36 @@ function generateCode() {
     code += chars[Math.floor(Math.random() * chars.length)];
   }
   return code;
+}
+
+function generateDashboardToken(chatId) {
+  const token = crypto.randomBytes(32).toString("hex");
+  authTokens.set(token, String(chatId || ""));
+  setTimeout(() => {
+    authTokens.delete(token);
+  }, 30 * 24 * 60 * 60 * 1000);
+  return token;
+}
+
+function requireDashboardAuth(req, res, next) {
+  const auth = String(req.headers?.authorization || "");
+  const token = auth.replace("Bearer ", "").trim();
+  if (!token) {
+    return res.status(401).json({
+      error: "No token provided"
+    });
+  }
+
+  const chatId = authTokens.get(token);
+  if (!chatId) {
+    return res.status(401).json({
+      error: "Invalid or expired token"
+    });
+  }
+
+  req.chatId = chatId;
+  req.dashToken = token;
+  next();
 }
 
 function createOAuthClient() {
@@ -4700,6 +4744,28 @@ bot.onText(/\/start/, async (msg) => {
   await bot.sendMessage(chatId, text);
 });
 
+bot.onText(/\/code/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const session = sessions.get(chatId) || {};
+
+  if (!session.pairCode) {
+    session.pairCode = crypto
+      .randomBytes(3)
+      .toString("hex")
+      .toUpperCase();
+    sessions.set(chatId, session);
+  }
+
+  await bot.sendMessage(
+    chatId,
+    "\ud83d\udd11 Dashboard Login Code:\n\n" +
+    `${session.pairCode}\n\n` +
+    "Go to your dashboard and\n" +
+    "enter this code to sign in.\n\n" +
+    "Code is valid until bot restarts."
+  );
+});
+
 wss.on("connection", (ws) => {
   let sessionChatId = null;
 
@@ -5242,7 +5308,8 @@ bot.onText(/\/help/, async (msg) => {
     "/fill - Fill the current form\n" +
     "/status - See all applications\n" +
     "/profile - Your profile\n" +
-    "/start - Get pairing code\n\n" +
+    "/start - Get pairing code\n" +
+    "/code - Web dashboard login code\n\n" +
     "Profile:\n" +
     "/profile — view profile + score\n" +
     "/setup — fill missing fields\n" +
@@ -7186,6 +7253,38 @@ bot.on("message", async (msg) => {
     "- \"linkedin is [url]\" to save\n" +
     "- /help for all commands"
   );
+});
+
+app.post("/api/auth/verify", async (req, res) => {
+  const pairCode = String(req.body?.pairCode || "").trim();
+  if (!pairCode) {
+    return res.status(400).json({
+      error: "Pairing code required"
+    });
+  }
+
+  let foundChatId = null;
+  for (const [chatId, session] of sessions.entries()) {
+    const currentCode = String(
+      session?.pairCode || session?.code || ""
+    ).toUpperCase();
+    if (currentCode && currentCode === pairCode.toUpperCase()) {
+      foundChatId = chatId;
+      break;
+    }
+  }
+
+  if (!foundChatId) {
+    return res.status(401).json({
+      error: "Invalid pairing code. Type /code in Telegram to get yours."
+    });
+  }
+
+  const token = generateDashboardToken(foundChatId);
+  res.json({
+    token,
+    chatId: foundChatId
+  });
 });
 
 app.post("/upload-resume", upload.single("resume"), async (req, res) => {
