@@ -245,6 +245,64 @@ async function syncProfileToTelegram() {
   socketSend({ type: "PROFILE_SYNC", profile: profileFields });
 }
 
+async function updateActiveProfileFieldInState(key, value) {
+  const fieldKey = String(key || "").trim();
+  if (!fieldKey) {
+    return { ok: false, error: "Missing key" };
+  }
+
+  const result = await chrome.storage.local.get(STATE_KEY);
+  const state = result?.[STATE_KEY] || {};
+  const profileId = state.activeProfileId;
+
+  if (!profileId) {
+    return { ok: false, error: "No active profile" };
+  }
+
+  state.profilesById = state.profilesById || {};
+  state.profilesById[profileId] = state.profilesById[profileId] || {};
+  state.profilesById[profileId].fields = state.profilesById[profileId].fields || {};
+  state.profilesById[profileId].fields[fieldKey] = value;
+  state.updatedAt = nowIso();
+
+  await chrome.storage.local.set({
+    [STATE_KEY]: state
+  });
+
+  return { ok: true, profileId };
+}
+
+async function updateActiveProfileBatchInState(fields) {
+  const patch = fields && typeof fields === "object" ? fields : {};
+  const keys = Object.keys(patch);
+  if (keys.length === 0) {
+    return { ok: true, count: 0 };
+  }
+
+  const result = await chrome.storage.local.get(STATE_KEY);
+  const state = result?.[STATE_KEY] || {};
+  const profileId = state.activeProfileId;
+
+  if (!profileId) {
+    return { ok: false, error: "No active profile" };
+  }
+
+  state.profilesById = state.profilesById || {};
+  state.profilesById[profileId] = state.profilesById[profileId] || {};
+  state.profilesById[profileId].fields = state.profilesById[profileId].fields || {};
+
+  for (const [k, v] of Object.entries(patch)) {
+    state.profilesById[profileId].fields[k] = v;
+  }
+  state.updatedAt = nowIso();
+
+  await chrome.storage.local.set({
+    [STATE_KEY]: state
+  });
+
+  return { ok: true, profileId, count: keys.length };
+}
+
 function compactFilledForTelegram(filled = []) {
   return (Array.isArray(filled) ? filled : [])
     .map((item) => ({
@@ -1108,12 +1166,18 @@ async function handleGetOnboardingStatus(_payload, sender) {
     return { ok: true, completed: true };
   }
 
-  const hasProfile = Boolean(
-    String(fields.firstName || "").trim() ||
-    String(fields.email || "").trim() ||
-    String(fields.currentTitle || "").trim()
+  const hasName = Boolean(String(fields.firstName || fields.fullName || "").trim());
+  const hasEmail = Boolean(String(fields.email || "").trim());
+  const hasAuth = Boolean(String(fields.workAuthUS || fields.workAuthorization || "").trim());
+  const hasRole = Boolean(
+    String(fields.currentTitle || "").trim() ||
+    String(fields.resumeFileName || "").trim() ||
+    (Array.isArray(fields.experience) && fields.experience.length > 0) ||
+    (Array.isArray(fields.workExperience) && fields.workExperience.length > 0)
   );
-  if (hasProfile) {
+
+  const isComplete = hasName && hasEmail && hasAuth && hasRole;
+  if (isComplete) {
     await chrome.storage.local.set({ [ONBOARDING_DONE_KEY]: true });
     return { ok: true, completed: true };
   }
@@ -1552,6 +1616,25 @@ async function handleSaveProfile(payload, sender) {
     profile: p,
     ...(result.recovered ? { recovered: true } : {})
   };
+}
+
+async function handleUpdateProfileField(payload, sender) {
+  if (!isExtensionPageSender(sender)) {
+    throw new Error("UPDATE_PROFILE_FIELD: unauthorized");
+  }
+
+  const key = String(payload?.key || "").trim();
+  if (!key) {
+    return { ok: false, error: "Missing key" };
+  }
+
+  const updated = await updateActiveProfileFieldInState(key, payload?.value);
+  if (!updated.ok) {
+    return updated;
+  }
+
+  await syncProfileToTelegram();
+  return { ok: true, key, value: payload?.value };
 }
 
 async function handleSaveSettings(payload) {
@@ -2200,6 +2283,66 @@ async function handleServerMessage(msg) {
       break;
     }
 
+    case "UPDATE_PROFILE_FIELD": {
+      const key = String(msg.key || "").trim();
+      try {
+        const updated = await updateActiveProfileFieldInState(key, msg.value);
+        if (!updated.ok) {
+          socketSend({
+            type: "PROFILE_FIELD_SAVED",
+            ok: false,
+            error: updated.error || "No active profile"
+          });
+          break;
+        }
+
+        socketSend({
+          type: "PROFILE_FIELD_SAVED",
+          ok: true,
+          key,
+          value: msg.value
+        });
+
+        console.log("[Profile] Field updated:", key, "=", msg.value);
+      } catch (err) {
+        console.error("[Profile] Update error:", err?.message || err);
+        socketSend({
+          type: "PROFILE_FIELD_SAVED",
+          ok: false,
+          error: String(err?.message || err)
+        });
+      }
+      break;
+    }
+
+    case "UPDATE_PROFILE_BATCH": {
+      const fields = msg?.fields && typeof msg.fields === "object" ? msg.fields : {};
+      try {
+        const updated = await updateActiveProfileBatchInState(fields);
+        if (!updated.ok) {
+          socketSend({
+            type: "PROFILE_BATCH_SAVED",
+            ok: false,
+            error: updated.error || "No active profile"
+          });
+          break;
+        }
+
+        socketSend({
+          type: "PROFILE_BATCH_SAVED",
+          ok: true,
+          count: updated.count
+        });
+      } catch (err) {
+        socketSend({
+          type: "PROFILE_BATCH_SAVED",
+          ok: false,
+          error: String(err?.message || err)
+        });
+      }
+      break;
+    }
+
     case "REQUEST_JOBS": {
       try {
         const jobsResult = await handleGetJobs();
@@ -2613,6 +2756,7 @@ const BG_ACTION_HANDLERS = {
 
   SET_ACTIVE_PROFILE:          handleSetActiveProfile,
   SAVE_PROFILE:                handleSaveProfile,
+  UPDATE_PROFILE_FIELD:        handleUpdateProfileField,
   SAVE_SETTINGS:               handleSaveSettings,
   CREATE_PROFILE:              handleCreateProfile,
   DUPLICATE_PROFILE:           handleDuplicateProfile,

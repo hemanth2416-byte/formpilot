@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -32,11 +32,11 @@
     </p>
 
     <button id="btnStart" class="btn-cta">
-      Get started � it's free
+      Get started — it's free
     </button>
 
     <p class="splash-trust">
-      ?? Encrypted � No account � No server
+      🔒 Encrypted · No account · No server
     </p>
   </div>
 </div>
@@ -74,9 +74,24 @@
 
   <div id="chips" class="chips-row"></div>
 
-  <div class="input-row">
+  <div id="resumeProgress" style="display:none">
+    <div class="upload-stage-label" id="uploadStageLabel">
+      📄 Reading file...
+    </div>
+    <div class="upload-progress-track">
+      <div class="upload-progress-fill" id="uploadProgressFill"></div>
+    </div>
+    <div class="upload-stage-pct" id="uploadStagePct">0%</div>
+  </div>
+
+  <div class="qa-nav-row" id="qaNavRow" style="display:none">
+    <button class="qa-btn-back" id="qaBackBtn" style="display:none">← Back</button>
+    <button class="qa-btn-skip" id="qaSkipBtn">Skip →</button>
+  </div>
+
+  <div class="input-row" id="qaInputArea">
     <label class="attach-btn" title="Attach resume">
-      ??
+      📎
       <input
         type="file"
         id="fileInput"
@@ -88,16 +103,18 @@
       id="textInput"
       class="chat-input"
       placeholder="Type here...">
-    <button id="btnSend" class="send-btn">?</button>
+    <button id="btnSend" class="send-btn">➤</button>
   </div>
 </div>
 
 <div id="finalActions" class="final-actions" style="display:none">
-  <button id="btnDashboard" class="btn-secondary">Open Dashboard</button>
-  <button id="btnFinish" class="btn-cta btn-cta-sm">Start Applying</button>
+  <button id="btnStartApplying" class="btn-primary-fp">🚀 Start Applying</button>
+  <button id="btnOpenDashboard" class="btn-secondary-fp">⚙️ Settings</button>
 </div>
 
 <script src="../shared/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
 <script type="module" src="onboarding.js"></script>
 </body>
 </html>
+
