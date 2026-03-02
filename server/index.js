@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 try {
   require('dotenv').config();
@@ -263,18 +263,18 @@ function buildFillReport(payload = {}) {
   if (providedReport) {
     let text = providedReport;
     if (modalResults.filled.length > 0) {
-      text += "\n\n📝 Work History:";
+      text += "\n\nðŸ“ Work History:";
       modalResults.filled.forEach((item) => {
         const line = String(item).replace(/^(work|education)\s*:\s*/i, "").trim();
-        if (line) text += `\n✅ ${line}`;
+        if (line) text += `\nâœ… ${line}`;
       });
     }
     if (modalResults.skipped.length > 0) {
-      text += "\n\n⚠️ Work history not in profile";
-      text += "\nAdd via: Settings → Work Experience";
+      text += "\n\nâš ï¸ Work history not in profile";
+      text += "\nAdd via: Settings â†’ Work Experience";
     }
     if (modalResults.errors.length > 0) {
-      text += "\n\n⚠️ Some sections need manual fill";
+      text += "\n\nâš ï¸ Some sections need manual fill";
     }
     return text.trim();
   }
@@ -326,18 +326,18 @@ function buildFillReport(payload = {}) {
   }
 
   if (modalResults.filled.length > 0) {
-    text += "\n\n📝 Work History:";
+    text += "\n\nðŸ“ Work History:";
     modalResults.filled.forEach((item) => {
       const line = String(item).replace(/^(work|education)\s*:\s*/i, "").trim();
-      if (line) text += `\n✅ ${line}`;
+      if (line) text += `\nâœ… ${line}`;
     });
   }
   if (modalResults.skipped.length > 0) {
-    text += "\n\n⚠️ Work history not in profile";
-    text += "\nAdd via: Settings → Work Experience";
+    text += "\n\nâš ï¸ Work history not in profile";
+    text += "\nAdd via: Settings â†’ Work Experience";
   }
   if (modalResults.errors.length > 0) {
-    text += "\n\n⚠️ Some sections need manual fill";
+    text += "\n\nâš ï¸ Some sections need manual fill";
   }
   return text.trim();
 }
@@ -979,8 +979,8 @@ function parseTextIntoSections(text) {
     certifications: /^(certifications|certificates|licenses)$/i
   };
 
-  const datePattern = /(\d{4}|\w+\s+\d{4})\s*[-–—]\s*(\d{4}|\w+\s+\d{4}|present|current)/i;
-  const bulletPattern = /^[•\-\*\u2022\u25CF\u25AA►▸]\s+(.+)/;
+  const datePattern = /(\d{4}|\w+\s+\d{4})\s*[-â€“â€”]\s*(\d{4}|\w+\s+\d{4}|present|current)/i;
+  const bulletPattern = /^[â€¢\-\*\u2022\u25CF\u25AAâ–ºâ–¸]\s+(.+)/;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
@@ -1056,7 +1056,7 @@ function parseTextIntoSections(text) {
 
     if (currentSection === "skills") {
       const skillItems = line
-        .split(/[,|•\-]+/)
+        .split(/[,|â€¢\-]+/)
         .map((s) => s.trim())
         .filter((s) => s.length > 1 && s.length < 40);
       result.skills.push(...skillItems);
@@ -1115,7 +1115,7 @@ function buildDocxXml(sections, name) {
       const bullets = Array.isArray(job?.bullets) ? job.bullets : [];
       bullets.forEach((bullet) => {
         const content = bullet?.rewritten || bullet?.original || bullet || "";
-        body.push(paragraphXml(`• ${content}`));
+        body.push(paragraphXml(`â€¢ ${content}`));
       });
       body.push(paragraphXml(""));
     });
@@ -1607,7 +1607,7 @@ function buildTextFromParsed(parsed) {
       text += `${job.dates || ""}\n`;
       (job.bullets || []).forEach((bullet) => {
         const content = bullet?.rewritten || bullet?.original || bullet;
-        text += `• ${content}\n`;
+        text += `â€¢ ${content}\n`;
       });
       text += "\n";
     });
@@ -1642,7 +1642,7 @@ async function customizeResume(chatId, jobDescription, company, role) {
 
   await bot.sendMessage(
     chatId,
-    `✍️ Customizing resume for ${company || "this role"}...`
+    `âœï¸ Customizing resume for ${company || "this role"}...`
   );
 
   try {
@@ -1725,10 +1725,10 @@ async function sendResumeToTelegram(chatId, filePath, company, role) {
       `\u2705 Resume customized for ${company || "this role"}!\n\n` +
       `\u{1F4C4} ${filename}\n\n` +
       "What was changed:\n" +
-      "• Bullet points rewritten to match job requirements\n" +
-      "• Keywords from JD added\n" +
-      "• Summary targeted to role\n" +
-      "• Format preserved exactly\n\n" +
+      "â€¢ Bullet points rewritten to match job requirements\n" +
+      "â€¢ Keywords from JD added\n" +
+      "â€¢ Summary targeted to role\n" +
+      "â€¢ Format preserved exactly\n\n" +
       "Reply YES to submit application"
     );
 
@@ -1768,7 +1768,7 @@ Return JSON:
 }
 
 Examples:
-"Python jobs SF 130k" →
+"Python jobs SF 130k" â†’
 {
   "title": "Python developer",
   "location": "San Francisco",
@@ -1779,7 +1779,7 @@ Examples:
   "experience": null
 }
 
-"Remote React senior engineer 150k+" →
+"Remote React senior engineer 150k+" â†’
 {
   "title": "React senior engineer",
   "location": "remote",
@@ -2190,9 +2190,9 @@ function formatJobResults(jobs, query) {
     return (
       `No jobs found for "${query?.title || "this search"}" in ${query?.location || "any location"}.\n\n` +
       "Try:\n" +
-      "• Different job title\n" +
-      "• Broader location\n" +
-      "• Remove salary filter"
+      "â€¢ Different job title\n" +
+      "â€¢ Broader location\n" +
+      "â€¢ Remove salary filter"
     );
   }
 
@@ -2200,29 +2200,29 @@ function formatJobResults(jobs, query) {
     query?.title,
     query?.location || (query?.remote ? "Remote" : ""),
     query?.minSalary ? `$${Math.floor(query.minSalary / 1000)}k+` : ""
-  ].filter(Boolean).join(" • ");
+  ].filter(Boolean).join(" â€¢ ");
 
-  let msg = `🔍 ${jobs.length} jobs found:\n${queryDesc}\n\n`;
+  let msg = `ðŸ” ${jobs.length} jobs found:\n${queryDesc}\n\n`;
 
   jobs.slice(0, 8).forEach((job, i) => {
-    const stars = job.matchScore >= 90 ? "⭐⭐" : job.matchScore >= 75 ? "⭐" : "";
-    msg += `${i + 1}. ${stars} ${job.company} — ${job.title}\n`;
+    const stars = job.matchScore >= 90 ? "â­â­" : job.matchScore >= 75 ? "â­" : "";
+    msg += `${i + 1}. ${stars} ${job.company} â€” ${job.title}\n`;
 
     if (job.salary) {
-      msg += `   💰 ${job.salary}\n`;
+      msg += `   ðŸ’° ${job.salary}\n`;
     }
     if (job.location) {
-      msg += `   📍 ${job.location}\n`;
+      msg += `   ðŸ“ ${job.location}\n`;
     }
     msg += `   ${job.source}\n\n`;
   });
 
   msg +=
     "Reply with numbers to apply:\n" +
-    "\"1\" — apply to first job\n" +
-    "\"1 3 5\" — apply to multiple\n" +
-    "\"ALL\" — apply to all\n" +
-    "\"more\" — see more results";
+    "\"1\" â€” apply to first job\n" +
+    "\"1 3 5\" â€” apply to multiple\n" +
+    "\"ALL\" â€” apply to all\n" +
+    "\"more\" â€” see more results";
 
   return msg;
 }
@@ -2338,15 +2338,15 @@ async function updateJobStatusInExtension(chatId, id, status, extraPayload = nul
 function formatApplicationStatus(jobs, stats) {
   if (!jobs?.length) {
     return (
-      "📊 No applications yet.\n\n" +
+      "ðŸ“Š No applications yet.\n\n" +
       "Start applying:\n" +
-      "• Open a job and type \"fill\"\n" +
-      "• Or: \"Find Python jobs in SF\""
+      "â€¢ Open a job and type \"fill\"\n" +
+      "â€¢ Or: \"Find Python jobs in SF\""
     );
   }
 
   const safeStats = stats && typeof stats === "object" ? stats : {};
-  let msg = "📊 Application Tracker\n\n";
+  let msg = "ðŸ“Š Application Tracker\n\n";
 
   msg +=
     `Total: ${Number(safeStats.totalApplied || jobs.length)} applied\n` +
@@ -2358,16 +2358,16 @@ function formatApplicationStatus(jobs, stats) {
     .sort((a, b) => Number(b.appliedAt || 0) - Number(a.appliedAt || 0))
     .slice(0, 5);
 
-  msg += "📋 Recent:\n";
+  msg += "ðŸ“‹ Recent:\n";
 
   recent.forEach((job) => {
     const statusEmoji = {
-      applied: "📤",
-      interviewing: "🎯",
-      offer: "🎉",
-      rejected: "❌",
-      archived: "📦"
-    }[job.status] || "📤";
+      applied: "ðŸ“¤",
+      interviewing: "ðŸŽ¯",
+      offer: "ðŸŽ‰",
+      rejected: "âŒ",
+      archived: "ðŸ“¦"
+    }[job.status] || "ðŸ“¤";
 
     const daysAgo = Math.floor(
       (Date.now() - Number(job.appliedAt || 0)) /
@@ -2381,8 +2381,8 @@ function formatApplicationStatus(jobs, stats) {
         : `${daysAgo}d ago`;
 
     msg +=
-      `${statusEmoji} ${job.company} — ${job.role}\n` +
-      `   ${when} • ${job.status}\n\n`;
+      `${statusEmoji} ${job.company} â€” ${job.role}\n` +
+      `   ${when} â€¢ ${job.status}\n\n`;
   });
 
   if (jobs.length > 5) {
@@ -2425,6 +2425,601 @@ function parseStatusUpdate(text) {
     }
   }
   return null;
+}
+
+function calculateProfileStrength(fields) {
+  if (!fields || typeof fields !== "object") {
+    return { score: 0, missing: [], partial: [] };
+  }
+
+  const required = [
+    "firstName", "lastName", "email", "phone",
+    "locationCity", "locationState",
+    "currentTitle", "currentCompany",
+    "education",
+    "experience"
+  ];
+
+  const important = [
+    "skills",
+    "workAuthUS",
+    "workModePreference",
+    "desiredSalary",
+    "relocate",
+    "linkedin",
+    "availableStartDate"
+  ];
+
+  function isFilled(key, value) {
+    if (key === "education" || key === "experience") {
+      return Array.isArray(value) && value.length >= 1;
+    }
+    if (key === "skills") {
+      return Array.isArray(value) && value.length >= 3;
+    }
+    if (typeof value === "boolean") return value;
+    return String(value || "").trim().length > 0;
+  }
+
+  let score = 0;
+  const missing = [];
+  const partial = [];
+
+  for (const key of required) {
+    const val = fields[key];
+    if (isFilled(key, val)) {
+      score += 8;
+    } else {
+      missing.push(key);
+    }
+  }
+
+  for (const key of important) {
+    const val = fields[key];
+    if (isFilled(key, val)) {
+      score += 2;
+    } else {
+      partial.push(key);
+    }
+  }
+
+  const finalScore = missing.length === 0 && partial.length === 0
+    ? 100
+    : Math.min(100, score);
+
+  return {
+    score: finalScore,
+    missing,
+    partial
+  };
+}
+
+const FIELD_ALIASES = {
+  phone: "phone",
+  mobile: "phone",
+  email: "email",
+  name: "firstName",
+  firstname: "firstName",
+  lastname: "lastName",
+  title: "currentTitle",
+  jobtitle: "currentTitle",
+  company: "currentCompany",
+  employer: "currentCompany",
+  salary: "salaryMin",
+  minsalary: "salaryMin",
+  maxsalary: "salaryMax",
+  notice: "noticePeriod",
+  available: "availableStartDate",
+  start: "availableStartDate",
+  remote: "remotePreference",
+  workmode: "remotePreference",
+  city: "locationCity",
+  location: "locationCity",
+  state: "locationState",
+  country: "country",
+  linkedin: "linkedin",
+  github: "github",
+  githuburl: "githubUrl",
+  portfolio: "portfolio",
+  website: "website",
+  auth: "workAuthorization",
+  visa: "visaStatus",
+  sponsorship: "sponsorshipRequired",
+  clearance: "securityClearance",
+  travel: "willingToTravel",
+  relocate: "willingToRelocate",
+  size: "preferredCompanySize",
+  hear: "hearAboutUs",
+  gender: "eeoGender",
+  race: "eeoRace",
+  ethnicity: "eeoRace",
+  veteran: "veteranStatus",
+  disability: "disabilityStatus",
+  pronouns: "pronouns",
+  summary: "summary",
+  experience: "yearsExperience",
+  years: "yearsExperience"
+};
+
+const SETUP_QUESTIONS = [
+  {
+    id: "phone",
+    ask:
+      "ðŸ“± Phone number:\n" +
+      "Example: (209) 555-1234\n" +
+      "Used for application forms:",
+    key: "phone",
+    skip: (p = {}) => Boolean(p.phone)
+  },
+  {
+    id: "linkedin",
+    ask:
+      "ðŸ’¼ LinkedIn profile URL:\n" +
+      "Example: linkedin.com/in/yourname\n" +
+      '(or "skip"):',
+    key: "linkedin",
+    skip: (p = {}) => Boolean(p.linkedin)
+  },
+  {
+    id: "github",
+    ask:
+      "ðŸ’» GitHub profile URL:\n" +
+      "Example: github.com/yourname\n" +
+      '(or "skip"):',
+    key: "github",
+    skip: (p = {}) => Boolean(p.github || p.githubUrl)
+  },
+  {
+    id: "portfolio",
+    ask:
+      "ðŸŒ Portfolio or website URL:\n" +
+      '(or "skip"):',
+    key: "portfolio",
+    skip: (p = {}) => Boolean(p.portfolio || p.portfolioUrl || p.website)
+  },
+  {
+    id: "noticePeriod",
+    ask:
+      "ðŸ“… Notice period:\n\n" +
+      "1. Immediately available\n" +
+      "2. 2 weeks\n" +
+      "3. 1 month\n" +
+      "4. 3 months\n\n" +
+      "Reply with number or text:",
+    options: {
+      "1": "Immediately",
+      "2": "2 weeks",
+      "3": "1 month",
+      "4": "3 months"
+    },
+    key: "noticePeriod",
+    skip: (p = {}) => Boolean(p.noticePeriod)
+  },
+  {
+    id: "languages",
+    ask:
+      "ðŸŒ Languages (comma-separated):\n" +
+      "Example: English Native, Spanish Fluent\n" +
+      '(or "skip"):',
+    key: "languages",
+    parser: (value) => String(value || "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((item) => {
+        const parts = item.split(/\s+/);
+        if (parts.length >= 2) {
+          const proficiency = parts.pop();
+          return { language: parts.join(" "), proficiency };
+        }
+        return { language: item, proficiency: "Fluent" };
+      }),
+    skip: (p = {}) => Array.isArray(p.languages) && p.languages.length > 0
+  },
+  {
+    id: "certifications",
+    ask:
+      "ðŸ“œ Certifications (comma-separated):\n" +
+      "Example: AWS Solutions Architect, CKA\n" +
+      '(or "skip"):',
+    key: "certifications",
+    parser: (value) => String(value || "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((name) => ({ name })),
+    skip: (p = {}) => Array.isArray(p.certifications) && p.certifications.length > 0
+  },
+  {
+    id: "securityClearance",
+    ask:
+      "ðŸ”’ Security clearance:\n\n" +
+      "1. None\n" +
+      "2. Secret\n" +
+      "3. Top Secret\n" +
+      "4. Other\n\n" +
+      "Reply with number:",
+    options: {
+      "1": "None",
+      "2": "Secret",
+      "3": "Top Secret",
+      "4": "Other"
+    },
+    key: "securityClearance",
+    skip: (p = {}) => Boolean(p.securityClearance)
+  },
+  {
+    id: "driversLicense",
+    ask:
+      "ðŸš— Driver's license status:\n\n" +
+      "1. Yes\n" +
+      "2. No\n" +
+      "3. International\n\n" +
+      "Reply with number:",
+    options: {
+      "1": "Yes",
+      "2": "No",
+      "3": "International"
+    },
+    key: "driversLicense",
+    skip: (p = {}) => Boolean(p.driversLicense)
+  },
+  {
+    id: "willingToTravel",
+    ask:
+      "âœˆï¸ Willing to travel for work?\n\n" +
+      "1. Never\n" +
+      "2. Up to 25%\n" +
+      "3. Up to 50%\n" +
+      "4. Any amount\n\n" +
+      "Reply with number:",
+    options: {
+      "1": "Never",
+      "2": "<25%",
+      "3": "<50%",
+      "4": "Any"
+    },
+    key: "willingToTravel",
+    skip: (p = {}) => Boolean(p.willingToTravel)
+  },
+  {
+    id: "preferredCompanySize",
+    ask:
+      "ðŸ— Preferred company size:\n\n" +
+      "1. Startup (1-50)\n" +
+      "2. Mid-size (50-500)\n" +
+      "3. Large (500-5000)\n" +
+      "4. Enterprise (5000+)\n" +
+      "5. No preference\n\n" +
+      "Reply with number:",
+    options: {
+      "1": "Startup",
+      "2": "Mid-size",
+      "3": "Large",
+      "4": "Enterprise",
+      "5": "Any"
+    },
+    key: "preferredCompanySize",
+    skip: (p = {}) => Boolean(p.preferredCompanySize)
+  },
+  {
+    id: "hearAboutUs",
+    ask:
+      "ðŸ“£ Default answer for\n" +
+      '"How did you hear about us?"\n\n' +
+      "1. LinkedIn\n" +
+      "2. Indeed\n" +
+      "3. Company website\n" +
+      "4. Referral\n" +
+      "5. Job board\n\n" +
+      "Reply with number:",
+    options: {
+      "1": "LinkedIn",
+      "2": "Indeed",
+      "3": "Company website",
+      "4": "Referral",
+      "5": "Job board"
+    },
+    key: "hearAboutUs",
+    skip: (p = {}) => Boolean(p.hearAboutUs)
+  }
+];
+
+async function updateProfileField(chatId, key, value) {
+  const fieldKey = String(key || "").trim();
+  if (!fieldKey) return false;
+
+  const session = sessions.get(chatId) || {};
+  session.profile = session.profile && typeof session.profile === "object"
+    ? session.profile
+    : {};
+  session.profile[fieldKey] = value;
+  sessions.set(chatId, session);
+
+  if (isWsOpen(session.ws)) {
+    sendWs(session.ws, {
+      type: "UPDATE_PROFILE_FIELD",
+      key: fieldKey,
+      value
+    });
+  }
+
+  return true;
+}
+
+async function updateProfileBatch(chatId, fields) {
+  const patch = fields && typeof fields === "object" ? fields : {};
+  const entries = Object.entries(patch);
+  if (entries.length === 0) return false;
+
+  const session = sessions.get(chatId) || {};
+  session.profile = session.profile && typeof session.profile === "object"
+    ? session.profile
+    : {};
+
+  for (const [k, v] of entries) {
+    session.profile[k] = v;
+  }
+  sessions.set(chatId, session);
+
+  if (isWsOpen(session.ws)) {
+    sendWs(session.ws, {
+      type: "UPDATE_PROFILE_BATCH",
+      fields: patch
+    });
+  }
+
+  return true;
+}
+
+function cloneForUndo(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => {
+      if (item && typeof item === "object") {
+        try {
+          return JSON.parse(JSON.stringify(item));
+        } catch {
+          return { ...item };
+        }
+      }
+      return item;
+    });
+  }
+
+  if (value && typeof value === "object") {
+    try {
+      return JSON.parse(JSON.stringify(value));
+    } catch {
+      return { ...value };
+    }
+  }
+
+  return value;
+}
+
+function validateEditValue(key, value) {
+  if (!value || !String(value).trim()) {
+    return {
+      ok: false,
+      msg: "Value cannot be empty."
+    };
+  }
+
+  const v = String(value).trim();
+
+  if (key === "email") {
+    const ok = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+    if (!ok) {
+      return {
+        ok: false,
+        msg: "Invalid email.\nTry: name@example.com"
+      };
+    }
+  }
+
+  if (key === "phone") {
+    const digits = v.replace(/[^0-9]/g, "");
+    if (digits.length < 7 || digits.length > 15) {
+      return {
+        ok: false,
+        msg: "Invalid phone number.\nEnter 7-15 digits."
+      };
+    }
+  }
+
+  if (["linkedin", "github", "githubUrl", "portfolio", "website"].includes(key)) {
+    const hasUrl = v.includes(".") && v.length > 5;
+    if (!hasUrl) {
+      return {
+        ok: false,
+        msg: "Invalid URL.\nExample: linkedin.com/in/name"
+      };
+    }
+  }
+
+  if (["salaryMin", "salaryMax", "desiredSalary"].includes(key)) {
+    if (/competitive|negotiable|open/i.test(v)) {
+      return {
+        ok: true,
+        normalized: v
+      };
+    }
+
+    const cleaned = v.replace(/[$,\s]/g, "").toLowerCase();
+    const num = cleaned.endsWith("k")
+      ? parseFloat(cleaned) * 1000
+      : parseFloat(cleaned);
+
+    if (isNaN(num) || num <= 0) {
+      return {
+        ok: false,
+        msg: "Invalid salary.\nTry: 150000 or 150k"
+      };
+    }
+
+    return {
+      ok: true,
+      normalized: String(Math.round(num))
+    };
+  }
+
+  if (key === "yearsExperience") {
+    const n = parseInt(v, 10);
+    if (isNaN(n) || n < 0 || n > 50) {
+      return {
+        ok: false,
+        msg: "Enter years as a number.\nExample: 5"
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
+async function handleRemoveArrayItem(chatId, type, target) {
+  const session = sessions.get(chatId) || {};
+  const profile = session.profile || {};
+
+  const arrayKey = type === "language"
+    ? "languages"
+    : (type === "cert" || type === "certification")
+      ? "certifications"
+      : type === "reference"
+        ? "references"
+        : null;
+
+  if (!arrayKey) {
+    await bot.sendMessage(chatId, `Unknown type: ${type}`);
+    return;
+  }
+
+  const arr = Array.isArray(profile[arrayKey]) ? [...profile[arrayKey]] : [];
+  if (!arr.length) {
+    await bot.sendMessage(chatId, `No ${arrayKey} saved yet.`);
+    return;
+  }
+
+  let removed = null;
+  let newArr = null;
+
+  const idx = parseInt(target, 10);
+  if (!isNaN(idx) && idx >= 1 && idx <= arr.length) {
+    removed = arr[idx - 1];
+    newArr = arr.filter((_, i) => i !== idx - 1);
+  } else {
+    const targetLower = String(target || "").toLowerCase();
+    const matchIdx = arr.findIndex((item) => {
+      const itemName = String(
+        item?.language || item?.name || item?.title || ""
+      ).toLowerCase();
+      return itemName.includes(targetLower);
+    });
+
+    if (matchIdx === -1) {
+      const listCommand = arrayKey === "certifications" ? "/certs" : `/${arrayKey}`;
+      await bot.sendMessage(
+        chatId,
+        `Could not find "${target}" in your ${arrayKey}.\n\n` +
+        "Use number or exact name.\n" +
+        `Type ${listCommand} to see list.`
+      );
+      return;
+    }
+
+    removed = arr[matchIdx];
+    newArr = arr.filter((_, i) => i !== matchIdx);
+  }
+
+  session.lastEdit = {
+    key: arrayKey,
+    previousValue: cloneForUndo(arr),
+    newValue: cloneForUndo(newArr),
+    timestamp: Date.now()
+  };
+  sessions.set(chatId, session);
+
+  await updateProfileField(chatId, arrayKey, newArr);
+
+  const removedName = removed?.language || removed?.name || removed?.title || "item";
+  await bot.sendMessage(
+    chatId,
+    `✅ Removed: ${removedName}\n\n` +
+    `${newArr.length} ${arrayKey} remaining.\n\n` +
+    "Mistake? Type \"undo\" to restore."
+  );
+}
+
+async function addCertification(chatId, cert) {
+  const session = sessions.get(chatId) || {};
+  const profile = session.profile || {};
+  const certs = Array.isArray(profile.certifications)
+    ? [...profile.certifications]
+    : [];
+
+  certs.push(cert);
+  await updateProfileField(chatId, "certifications", certs);
+}
+
+async function runSetupStep(chatId) {
+  const session = sessions.get(chatId) || {};
+  const wizard = session.setupWizard;
+  if (!wizard?.active) return;
+
+  const profile = session.profile || {};
+  let stepIdx = Number(wizard.step || 0);
+
+  while (stepIdx < SETUP_QUESTIONS.length) {
+    const q = SETUP_QUESTIONS[stepIdx];
+    if (q.skip(profile)) {
+      stepIdx += 1;
+      continue;
+    }
+    break;
+  }
+
+  if (stepIdx >= SETUP_QUESTIONS.length) {
+    await finishSetup(chatId);
+    return;
+  }
+
+  const q = SETUP_QUESTIONS[stepIdx];
+  wizard.step = stepIdx;
+  wizard.currentKey = q.key;
+  wizard.currentOptions = q.options || null;
+  wizard.currentParser = q.parser || null;
+  sessions.set(chatId, session);
+
+  const remaining = SETUP_QUESTIONS
+    .slice(stepIdx)
+    .filter((item) => !item.skip(profile))
+    .length;
+
+  await bot.sendMessage(chatId, `(${remaining} remaining)\n\n${q.ask}`);
+}
+
+async function finishSetup(chatId) {
+  const session = sessions.get(chatId) || {};
+  const wizard = session.setupWizard;
+  const updates = wizard?.updates && typeof wizard.updates === "object"
+    ? wizard.updates
+    : {};
+
+  if (Object.keys(updates).length > 0) {
+    await updateProfileBatch(chatId, updates);
+  }
+
+  session.setupWizard = null;
+  sessions.set(chatId, session);
+
+  await bot.sendMessage(
+    chatId,
+    "âœ… Setup complete!\n\n" +
+    "Profile updated.\n" +
+    "Synced to your extension.\n\n" +
+    "/profile - view full profile\n" +
+    "/addlanguage - add languages\n" +
+    "/addcert - add certifications"
+  );
 }
 
 async function sendGmail(chatId, to, subject, body) {
@@ -2494,7 +3089,7 @@ async function generateFollowUpEmail(application, profile, attempt = 1) {
 
   if (!ANTHROPIC_KEY) {
     return {
-      subject: `Following up — ${role} at ${company}`,
+      subject: `Following up â€” ${role} at ${company}`,
       body:
         "Hi Hiring Team,\n\n" +
         `I wanted to follow up on my application for the ${role} position at ${company}, submitted on ${appliedDate}.\n\n` +
@@ -2549,7 +3144,7 @@ Return JSON:
   }
 
   return {
-    subject: `Following up — ${role} at ${company}`,
+    subject: `Following up â€” ${role} at ${company}`,
     body:
       "Hi Hiring Team,\n\n" +
       `I wanted to follow up on my application for ${role} at ${company} submitted ${appliedDate}.\n\n` +
@@ -2587,9 +3182,9 @@ async function autoSendFollowUp(chatId, job, profile, attempt) {
 
     await bot.sendMessage(
       chatId,
-      "✅ Follow-up sent!\n\n" +
-      `📧 To: ${job.hiringEmail}\n` +
-      `📋 ${job.company} — ${job.role}\n` +
+      "âœ… Follow-up sent!\n\n" +
+      `ðŸ“§ To: ${job.hiringEmail}\n` +
+      `ðŸ“‹ ${job.company} â€” ${job.role}\n` +
       `Subject: ${email.subject}\n\n` +
       "Watching for reply..."
     );
@@ -2597,7 +3192,7 @@ async function autoSendFollowUp(chatId, job, profile, attempt) {
     console.error("[FollowUp] Send error:", err.message);
     await bot.sendMessage(
       chatId,
-      `⚠️ Could not send follow-up: ${err.message}`
+      `âš ï¸ Could not send follow-up: ${err.message}`
     );
   }
 }
@@ -2630,8 +3225,8 @@ async function runFollowUpScheduler(chatId) {
       } else {
         await bot.sendMessage(
           chatId,
-          "⏰ Follow-up needed!\n\n" +
-          `📋 ${job.company} — ${job.role}\n` +
+          "â° Follow-up needed!\n\n" +
+          `ðŸ“‹ ${job.company} â€” ${job.role}\n` +
           `Applied ${Math.floor(daysSinceMs / 86400000)} days ago\n\n` +
           (gmailConnected
             ? "Send follow-up email now?"
@@ -2647,11 +3242,11 @@ async function runFollowUpScheduler(chatId) {
     if (daysSinceMs >= fourteenDays && followedUp && followUpCount < 2) {
       await bot.sendMessage(
         chatId,
-        `⏰ ${job.company} still no reply\n` +
+        `â° ${job.company} still no reply\n` +
         `${Math.floor(daysSinceMs / 86400000)} days since applying.\n\n` +
         "Send final follow-up or close?\n" +
-        `"followup ${job.company}" — send\n` +
-        `"close ${job.company}" — mark closed`
+        `"followup ${job.company}" â€” send\n` +
+        `"close ${job.company}" â€” mark closed`
       );
     }
   }
@@ -2746,44 +3341,44 @@ async function notifyAboutReply(chatId, classified, from, subject) {
   switch (classified?.type) {
     case "interview_invite":
       msg =
-        "🎯 Interview invite!\n\n" +
+        "ðŸŽ¯ Interview invite!\n\n" +
         `From: ${from}\n` +
         `Subject: ${subject}\n` +
         `Company: ${company}\n\n` +
         "Reply:\n" +
-        `"schedule ${company}" — share availability\n` +
-        `"prep ${company}" — interview prep`;
+        `"schedule ${company}" â€” share availability\n` +
+        `"prep ${company}" â€” interview prep`;
       if (job?.id) {
         await updateJobStatusFromServer(chatId, job.id, "interviewing");
       }
       break;
     case "rejection":
       msg =
-        "❌ Application update\n\n" +
+        "âŒ Application update\n\n" +
         `${company} has moved forward\n` +
         "with other candidates.\n\n" +
         `Subject: ${subject}\n\n` +
         "Marking as rejected.\n" +
-        "Keep going! 💪";
+        "Keep going! ðŸ’ª";
       if (job?.id) {
         await updateJobStatusFromServer(chatId, job.id, "rejected");
       }
       break;
     case "offer":
       msg =
-        "🎉 OFFER RECEIVED!\n\n" +
+        "ðŸŽ‰ OFFER RECEIVED!\n\n" +
         `${company} sent you an offer!\n` +
         `Subject: ${subject}\n\n` +
         "Reply:\n" +
-        `"salary ${company}" — negotiation help\n` +
-        `"accept ${company}" — draft acceptance`;
+        `"salary ${company}" â€” negotiation help\n` +
+        `"accept ${company}" â€” draft acceptance`;
       if (job?.id) {
         await updateJobStatusFromServer(chatId, job.id, "offer");
       }
       break;
     default:
       msg =
-        `📬 Reply from ${company}\n` +
+        `ðŸ“¬ Reply from ${company}\n` +
         `Subject: ${subject}\n\n` +
         "Check your inbox for details.";
       break;
@@ -2794,7 +3389,7 @@ async function notifyAboutReply(chatId, classified, from, subject) {
     setTimeout(async () => {
       await bot.sendMessage(
         chatId,
-        "💡 Send thank you email after your interview?\n\n" +
+        "ðŸ’¡ Send thank you email after your interview?\n\n" +
         `Type "thank ${company}" when interview is done.`
       );
     }, 2000);
@@ -2962,7 +3557,7 @@ async function createCalendarEvent(chatId, eventDetails) {
     const event = await calendar.events.insert({
       calendarId: "primary",
       requestBody: {
-        summary: `Interview: ${company} — ${role}`,
+        summary: `Interview: ${company} â€” ${role}`,
         description:
           "FormPilot Interview\n" +
           `Company: ${company}\n` +
@@ -3013,7 +3608,7 @@ async function checkFollowUps(chatId) {
   if (needFollowUp.length === 0) return;
 
   let msg =
-    "⏰ Follow-up reminder!\n\n" +
+    "â° Follow-up reminder!\n\n" +
     "These applications have no response after 7+ days:\n\n";
 
   needFollowUp.forEach((job) => {
@@ -3022,7 +3617,7 @@ async function checkFollowUps(chatId) {
       (1000 * 60 * 60 * 24)
     );
     msg +=
-      `• ${job.company} — ${job.role}\n` +
+      `â€¢ ${job.company} â€” ${job.role}\n` +
       `  Applied ${days} days ago\n\n`;
   });
 
@@ -3047,7 +3642,7 @@ async function sendWeeklyDigest(chatId) {
   const offers = jobs.filter((job) => job.status === "offer").length;
   const interviews = jobs.filter((job) => job.status === "interviewing").length;
 
-  let msg = "📊 Weekly Job Search Summary\n\n";
+  let msg = "ðŸ“Š Weekly Job Search Summary\n\n";
 
   msg +=
     `Applied this week: ${Number(stats.thisWeek || 0)}\n` +
@@ -3057,21 +3652,21 @@ async function sendWeeklyDigest(chatId) {
     `Response rate: ${Number(stats.responseRate || 0)}%\n\n`;
 
   if (Number(stats.hoursSaved || 0) > 0) {
-    msg += `⏱ Time saved: ${stats.hoursSaved} hours\n\n`;
+    msg += `â± Time saved: ${stats.hoursSaved} hours\n\n`;
   }
 
   if (interviews > 0) {
-    msg += `🎯 You have ${interviews} active interview${interviews > 1 ? "s" : ""}!\n`;
+    msg += `ðŸŽ¯ You have ${interviews} active interview${interviews > 1 ? "s" : ""}!\n`;
   }
 
   if (Number(stats.thisWeek || 0) === 0) {
     msg +=
-      "💡 Tip: Apply to 5 jobs this week to increase your chances.\n" +
+      "ðŸ’¡ Tip: Apply to 5 jobs this week to increase your chances.\n" +
       "Type \"find [role] in [city]\"";
   } else if (Number(stats.thisWeek || 0) < 5) {
-    msg += "💡 Great start! Try to hit 5 applications this week.";
+    msg += "ðŸ’¡ Great start! Try to hit 5 applications this week.";
   } else {
-    msg += "🔥 Great week! Keep going!";
+    msg += "ðŸ”¥ Great week! Keep going!";
   }
 
   await bot.sendMessage(chatId, msg);
@@ -3167,20 +3762,20 @@ async function sendApplicationsStatus(chatId) {
   if (!connected) {
     await bot.sendMessage(
       chatId,
-      "⚠️ Desktop not connected.\n\n" +
+      "âš ï¸ Desktop not connected.\n\n" +
       "Open Chrome with FormPilot\n" +
       "then try /status again."
     );
     return;
   }
 
-  await bot.sendMessage(chatId, "📊 Loading your applications...");
+  await bot.sendMessage(chatId, "ðŸ“Š Loading your applications...");
   const data = await requestJobsFromExtension(chatId);
 
   if (!data) {
     await bot.sendMessage(
       chatId,
-      "⚠️ Could not load applications.\n" +
+      "âš ï¸ Could not load applications.\n" +
       "Make sure FormPilot extension\n" +
       "is active in Chrome."
     );
@@ -3365,7 +3960,7 @@ async function applyToNextJob(chatId, session) {
   if (index >= queue.length) {
     await bot.sendMessage(
       chatId,
-      `✅ Applied to all ${queue.length} jobs!\n\n` +
+      `âœ… Applied to all ${queue.length} jobs!\n\n` +
       "Check your email for confirmations.\n" +
       "Type \"status\" to see application tracker."
     );
@@ -3383,7 +3978,7 @@ async function applyToNextJob(chatId, session) {
   if (!isWsOpen(ws)) {
     await bot.sendMessage(
       chatId,
-      "⚠️ Desktop disconnected.\n" +
+      "âš ï¸ Desktop disconnected.\n" +
       "Open Chrome with FormPilot\n" +
       "then type \"continue\" to resume."
     );
@@ -3395,8 +3990,8 @@ async function applyToNextJob(chatId, session) {
 
   await bot.sendMessage(
     chatId,
-    `📋 Applying to job ${index + 1}/${queue.length}:\n` +
-    `${job.company} — ${job.title}\n` +
+    `ðŸ“‹ Applying to job ${index + 1}/${queue.length}:\n` +
+    `${job.company} â€” ${job.title}\n` +
     `${job.url}`
   );
 
@@ -4012,17 +4607,17 @@ async function handlePageCompleteMessage(chatId, msg = {}) {
   const modalResults = normalizeModalResults(msg.modalResults || {});
   if (modalResults.skipped.length > 0) {
     const missing = modalResults.skipped;
-    let askMsg = "⚠️ Some sections need your info:\n\n";
+    let askMsg = "âš ï¸ Some sections need your info:\n\n";
 
     if (missing.some((item) => item.includes("Work"))) {
-      askMsg += "📋 Work Experience:\n";
+      askMsg += "ðŸ“‹ Work Experience:\n";
       askMsg += "Reply with your most recent job:\n";
       askMsg += "\"Work: Company, Title, StartYear, EndYear\"\n";
       askMsg += "Example: \"Work: Google, Engineer, 2020, 2023\"\n\n";
     }
 
     if (missing.some((item) => item.includes("Education"))) {
-      askMsg += "🎓 Education:\n";
+      askMsg += "ðŸŽ“ Education:\n";
       askMsg += "Reply with your degree:\n";
       askMsg += "\"Edu: School, Degree, Major, Year\"\n";
       askMsg += "Example: \"Edu: UC Berkeley, BS, Computer Science, 2020\"\n";
@@ -4268,13 +4863,13 @@ wss.on("connection", (ws) => {
 
           await bot.sendMessage(
             sessionChatId,
-            `✍️ Cover letter written for ${companyName || "this role"}:\n\n` +
+            `âœï¸ Cover letter written for ${companyName || "this role"}:\n\n` +
             `${quotedPreview}\n\n` +
             "Cover letter has been filled in.\n" +
             "Reply:\n" +
-            "• YES to submit as-is\n" +
-            "• \"edit cover letter [instruction]\" to change it\n" +
-            "• \"regenerate\" for a new version"
+            "â€¢ YES to submit as-is\n" +
+            "â€¢ \"edit cover letter [instruction]\" to change it\n" +
+            "â€¢ \"regenerate\" for a new version"
           );
 
           session.coverLetter = coverLetter;
@@ -4327,7 +4922,7 @@ wss.on("connection", (ws) => {
 
           await bot.sendMessage(
             sessionChatId,
-            `✅ ${fieldLabel} → ${displayVal}\n\n` +
+            `âœ… ${fieldLabel} â†’ ${displayVal}\n\n` +
             `Tell me what else to change\n` +
             `or reply YES to submit`
           );
@@ -4338,7 +4933,7 @@ wss.on("connection", (ws) => {
             setTimeout(async () => {
               await bot.sendMessage(
                 sessionChatId,
-                "💡 Send thank you email after your interview?\n\n" +
+                "ðŸ’¡ Send thank you email after your interview?\n\n" +
                 "Type \"thank [company]\" when interview is done."
               );
             }, 2000);
@@ -4355,7 +4950,7 @@ wss.on("connection", (ws) => {
 
           await bot.sendMessage(
             sessionChatId,
-            `⚠️ Could not update "${fieldLabel}"\n` +
+            `âš ï¸ Could not update "${fieldLabel}"\n` +
             `Reason: ${reason}\n\n` +
             `Try being more specific:\n` +
             `"City: Pleasanton"\n` +
@@ -4441,10 +5036,28 @@ wss.on("connection", (ws) => {
             setTimeout(async () => {
               await bot.sendMessage(
                 sessionChatId,
-                "💡 Send thank you email after your interview?\n\n" +
+                "ðŸ’¡ Send thank you email after your interview?\n\n" +
                 "Type \"thank [company]\" when interview is done."
               );
             }, 2000);
+          }
+          break;
+        }
+
+        case "PROFILE_FIELD_SAVED": {
+          if (msg.ok) {
+            console.log("[Profile] Saved to extension:", msg.key);
+          } else {
+            console.error("[Profile] Save failed:", msg.error);
+          }
+          break;
+        }
+
+        case "PROFILE_BATCH_SAVED": {
+          if (msg.ok) {
+            console.log("[Profile] Batch saved to extension:", msg.count);
+          } else {
+            console.error("[Profile] Batch save failed:", msg.error);
           }
           break;
         }
@@ -4558,7 +5171,7 @@ bot.onText(/\/search(.*)/, async (msg) => {
   }
 
   const jobQuery = await parseJobQuery(query);
-  await bot.sendMessage(chatId, `🔍 Searching: ${query}...`);
+  await bot.sendMessage(chatId, `ðŸ” Searching: ${query}...`);
 
   const jobs = await searchJobs(jobQuery);
   const session = sessions.get(chatId) || {};
@@ -4576,7 +5189,7 @@ bot.onText(/\/connect/, async (msg) => {
   if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
     await bot.sendMessage(
       chatId,
-      "⚠️ Google OAuth not configured.\n" +
+      "âš ï¸ Google OAuth not configured.\n" +
       "Admin needs to add:\n" +
       "GOOGLE_CLIENT_ID\n" +
       "GOOGLE_CLIENT_SECRET\n" +
@@ -4587,35 +5200,35 @@ bot.onText(/\/connect/, async (msg) => {
 
   const session = sessions.get(chatId) || {};
   const gmailConnected = isGoogleConnected(chatId);
-  let statusMsg = "🔗 Connected Apps:\n\n";
+  let statusMsg = "ðŸ”— Connected Apps:\n\n";
 
   if (gmailConnected) {
     statusMsg +=
-      `✅ Gmail: ${session.gmailEmail || "connected"}\n` +
-      "✅ Calendar: connected\n\n" +
+      `âœ… Gmail: ${session.gmailEmail || "connected"}\n` +
+      "âœ… Calendar: connected\n\n" +
       "All features active!\n\n" +
       "To reconnect: tap link below";
   } else {
     statusMsg +=
-      "❌ Gmail: not connected\n" +
-      "❌ Calendar: not connected\n\n" +
+      "âŒ Gmail: not connected\n" +
+      "âŒ Calendar: not connected\n\n" +
       "Connect to enable:\n" +
-      "• Auto follow-up emails\n" +
-      "• Interview invite detection\n" +
-      "• Calendar event creation\n" +
-      "• Availability sharing";
+      "â€¢ Auto follow-up emails\n" +
+      "â€¢ Interview invite detection\n" +
+      "â€¢ Calendar event creation\n" +
+      "â€¢ Availability sharing";
   }
 
   const authUrl = getAuthUrl(chatId);
   if (!authUrl) {
     await bot.sendMessage(
       chatId,
-      "⚠️ OAuth client unavailable. Check Google environment variables."
+      "âš ï¸ OAuth client unavailable. Check Google environment variables."
     );
     return;
   }
 
-  statusMsg += `\n\n🔗 Connect Google:\n${authUrl}`;
+  statusMsg += `\n\nðŸ”— Connect Google:\n${authUrl}`;
   await bot.sendMessage(chatId, statusMsg, {
     disable_web_page_preview: true
   });
@@ -4630,7 +5243,25 @@ bot.onText(/\/help/, async (msg) => {
     "/status - See all applications\n" +
     "/profile - Your profile\n" +
     "/start - Get pairing code\n\n" +
-    "📊 Tracking:\n" +
+    "Profile:\n" +
+    "/profile — view profile + score\n" +
+    "/setup — fill missing fields\n" +
+    "/addlanguage Spanish Fluent\n" +
+    "/addcert AWS 2023\n" +
+    "/addreference — add reference\n" +
+    "\"edit phone 2095551234\"\n" +
+    "\"edit linkedin yoururl\"\n" +
+    "\"edit notice 2 weeks\"\n\n" +
+    "Profile editing:\n" +
+    "/edit phone 2095551234\n" +
+    "/edit email me@example.com\n" +
+    "/languages — view + manage\n" +
+    "/certs — view + manage\n" +
+    "/references — view + manage\n" +
+    "\"remove language Spanish\"\n" +
+    "\"remove cert 1\"\n" +
+    "\"undo\" — revert last change\n\n" +
+    "Tracking:\n" +
     "/status — see all applications\n" +
     "\"Adobe interviewing\" — update status\n" +
     "\"Adobe rejected\" — mark rejected\n" +
@@ -4639,17 +5270,17 @@ bot.onText(/\/help/, async (msg) => {
     "/search [query] - find jobs\n" +
     "\"find python jobs SF\" - natural\n" +
     "Reply 1,2,3 or ALL to apply\n\n" +
-    "\u{1F3AF} Interview Prep:\n" +
+    "Interview Prep:\n" +
     "/interview [company] - get prep\n" +
     "\"Interview at Adobe\" - natural\n" +
     "\"more questions\" - get more\n" +
     "\"salary info\" - comp research\n" +
     "Reply YES - start mock interview\n\n" +
-    "\u{1F4C4} Resume:\n" +
+    "Resume:\n" +
     "/resume - check uploaded resume\n" +
     "Send PDF/DOCX - upload resume\n" +
     "Auto-customized for each job\n\n" +
-    "📧 Email & Calendar:\n" +
+    "Email & Calendar:\n" +
     "/connect — link Gmail + Calendar\n" +
     "\"followup Adobe\" — send follow-up\n" +
     "\"thank Adobe\" — thank you email\n" +
@@ -4675,9 +5306,9 @@ bot.onText(/\/resume/, async (msg) => {
       "Send your resume file here:\n" +
       "Supported: PDF, DOCX, DOC, TXT\n\n" +
       "Your resume will be:\n" +
-      "• Converted to DOCX format\n" +
-      "• Customized for each job\n" +
-      "• Sent back after each fill"
+      "â€¢ Converted to DOCX format\n" +
+      "â€¢ Customized for each job\n" +
+      "â€¢ Sent back after each fill"
     );
     return;
   }
@@ -4700,20 +5331,438 @@ bot.onText(/\/resume/, async (msg) => {
 
 bot.onText(/\/profile/, async (msg) => {
   const chatId = String(msg.chat.id);
-  const session = sessions.get(chatId);
-  const f = session?.profile || {};
+  const session = sessions.get(chatId) || {};
+  const f = session.profile || {};
+  const strength = calculateProfileStrength(f);
+  const score = Number(strength.score || 0);
+  const bar = "â–ˆ".repeat(Math.round(score / 10)) + "â–‘".repeat(10 - Math.round(score / 10));
 
-  const text =
-    "Profile\n\n" +
-    `Name: ${f.firstName || ""} ${f.lastName || ""}\n` +
-    `Email: ${f.email || "-"}\n` +
-    `Phone: ${f.phone || "-"}\n` +
-    `Title: ${f.currentTitle || "-"}\n` +
-    `Location: ${f.locationCity || ""} ${f.locationState || ""}\n` +
-    `LinkedIn: ${f.linkedin || "-"}\n` +
-    `Resume: ${f.resumeFileName ? `yes (${f.resumeFileName})` : "not uploaded"}`;
+  let text = `ðŸ‘¤ Profile\n${bar} ${score}%\n\n`;
+
+  const name = [f.firstName, f.lastName].filter(Boolean).join(" ").trim();
+  text += name ? `âœ… ${name}\n` : "âŒ Name missing\n";
+  text += f.email ? `âœ… ${f.email}\n` : "âŒ Email missing\n";
+  text += f.phone ? `âœ… ${f.phone}\n` : "âš ï¸ Phone missing\n";
+
+  if (f.currentTitle) {
+    text += `âœ… ${f.currentTitle}${f.currentCompany ? ` at ${f.currentCompany}` : ""}\n`;
+  } else if (f.currentCompany) {
+    text += `âœ… Company: ${f.currentCompany}\n`;
+  } else {
+    text += "âš ï¸ Professional details missing\n";
+  }
+
+  if (f.workAuthorization || f.workAuthUS) {
+    text += `âœ… Work auth: ${f.workAuthorization || f.workAuthUS}\n`;
+  } else {
+    text += "âš ï¸ Work auth missing\n";
+  }
+
+  const min = f.salaryMin || f.desiredSalaryMin || f.desiredSalary || "";
+  const max = f.salaryMax || f.desiredSalaryMax || "";
+  if (min) {
+    text += `âœ… Salary: $${min}${max ? `-$${max}` : "+"}\n`;
+  } else {
+    text += "âš ï¸ Salary range missing\n";
+  }
+
+  if (f.noticePeriod) text += `âœ… Notice: ${f.noticePeriod}\n`;
+  if (f.remotePreference || f.workModePreference) {
+    text += `âœ… ${f.remotePreference || f.workModePreference}\n`;
+  }
+
+  text += f.linkedin ? "âœ… LinkedIn\n" : "âš ï¸ LinkedIn missing\n";
+  if (f.github || f.githubUrl) text += "âœ… GitHub\n";
+  if (f.portfolio || f.portfolioUrl || f.website) text += "âœ… Portfolio\n";
+
+  if (f.resumeFileName) {
+    text += `âœ… Resume: ${f.resumeFileName}\n`;
+  } else {
+    text += "âš ï¸ No resume uploaded\n";
+  }
+
+  const expCount = Array.isArray(f.workExperience) ? f.workExperience.length : 0;
+  if (expCount > 0) {
+    text += `âœ… ${expCount} work experience entr${expCount > 1 ? "ies" : "y"}\n`;
+  }
+
+  const eduCount = Array.isArray(f.education) ? f.education.length : 0;
+  if (eduCount > 0) {
+    text += `âœ… ${eduCount} education entr${eduCount > 1 ? "ies" : "y"}\n`;
+  }
+
+  const langCount = Array.isArray(f.languages) ? f.languages.length : 0;
+  if (langCount > 0) {
+    text += `âœ… ${langCount} language${langCount > 1 ? "s" : ""}\n`;
+  }
+
+  const certCount = Array.isArray(f.certifications) ? f.certifications.length : 0;
+  if (certCount > 0) {
+    text += `âœ… ${certCount} certification${certCount > 1 ? "s" : ""}\n`;
+  }
+
+  text += "\n";
+  text +=
+    "Edit your profile:\n" +
+    'â€¢ Telegram: "edit [field] [value]"\n' +
+    "â€¢ Extension: Settings -> Profile\n\n" +
+    "Quick edits:\n" +
+    '"edit phone 2095551234"\n' +
+    '"edit linkedin linkedin.com/in/..."\n' +
+    '"edit notice 2 weeks"\n\n' +
+    "/setup - fill missing fields\n" +
+    "/addlanguage - add language\n" +
+    "/addcert - add certification";
 
   await bot.sendMessage(chatId, text);
+});
+
+bot.onText(/\/setup/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const session = sessions.get(chatId) || {};
+  const profile = session.profile || {};
+
+  const unanswered = SETUP_QUESTIONS.filter((q) => !q.skip(profile));
+  if (unanswered.length === 0) {
+    await bot.sendMessage(
+      chatId,
+      "âœ… Your profile is already complete!\n\n" +
+      "Use /profile to view it.\n" +
+      "Use \"edit [field] [value]\" to update anything."
+    );
+    return;
+  }
+
+  session.setupWizard = {
+    active: true,
+    step: 0,
+    updates: {}
+  };
+  sessions.set(chatId, session);
+
+  await bot.sendMessage(
+    chatId,
+    "âš™ï¸ Profile Setup\n\n" +
+    `${unanswered.length} fields to complete.\n` +
+    "Reply \"skip\" to skip any field.\n" +
+    "Reply \"done\" to finish early.\n\n" +
+    "Let's go! ðŸš€"
+  );
+
+  await runSetupStep(chatId);
+});
+
+bot.onText(/\/addlanguage(.*)/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const input = String(msg.text || "").replace(/\/addlanguage/i, "").trim();
+  const session = sessions.get(chatId) || {};
+
+  if (!input) {
+    await bot.sendMessage(
+      chatId,
+      "ðŸŒ Add Language\n\n" +
+      "Format:\n" +
+      "/addlanguage [Language] [Level]\n\n" +
+      "Examples:\n" +
+      "/addlanguage Spanish Fluent\n" +
+      "/addlanguage Hindi Native\n" +
+      "/addlanguage French Conversational\n\n" +
+      "Levels: Native, Fluent, Advanced, Conversational, Basic"
+    );
+    return;
+  }
+
+  const levels = new Set(["native", "fluent", "advanced", "conversational", "basic", "intermediate", "professional"]);
+  const parts = input.split(/\s+/);
+  let proficiency = "Fluent";
+  if (parts.length > 1 && levels.has(String(parts[parts.length - 1] || "").toLowerCase())) {
+    proficiency = parts.pop();
+  }
+  const language = parts.join(" ").trim();
+
+  if (!language) {
+    await bot.sendMessage(
+      chatId,
+      "Please provide language name.\n" +
+      "Example: /addlanguage Spanish Fluent"
+    );
+    return;
+  }
+
+  const profile = session.profile || {};
+  const languages = Array.isArray(profile.languages) ? [...profile.languages] : [];
+  const filtered = languages.filter(
+    (item) => String(item?.language || "").toLowerCase() !== language.toLowerCase()
+  );
+  filtered.push({ language, proficiency });
+
+  await updateProfileField(chatId, "languages", filtered);
+
+  await bot.sendMessage(
+    chatId,
+    "âœ… Language added!\n\n" +
+    `${language}: ${proficiency}\n\n` +
+    "All languages:\n" +
+    filtered.map((item) => `â€¢ ${item.language}: ${item.proficiency}`).join("\n")
+  );
+});
+
+bot.onText(/\/addcert(.*)/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const input = String(msg.text || "").replace(/\/addcert/i, "").trim();
+  const session = sessions.get(chatId) || {};
+
+  if (!input) {
+    session.awaitingCert = {
+      step: "name",
+      data: {}
+    };
+    sessions.set(chatId, session);
+    await bot.sendMessage(
+      chatId,
+      "ðŸ“œ Add Certification\n\n" +
+      "Certification name:\n" +
+      "Example: \"AWS Solutions Architect\""
+    );
+    return;
+  }
+
+  const yearMatch = input.match(/\b(\d{4})\b/);
+  const year = yearMatch ? yearMatch[1] : "";
+  const name = input.replace(/\b\d{4}\b/, "").trim();
+
+  await addCertification(chatId, {
+    name,
+    issuer: "",
+    year,
+    expires: "",
+    url: ""
+  });
+
+  await bot.sendMessage(
+    chatId,
+    `âœ… Certification added!\n${name}${year ? ` (${year})` : ""}`
+  );
+});
+
+bot.onText(/\/addreference/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const session = sessions.get(chatId) || {};
+
+  session.awaitingRef = {
+    step: "name",
+    data: {}
+  };
+  sessions.set(chatId, session);
+
+  await bot.sendMessage(
+    chatId,
+    "ðŸ“ž Add Reference\n\n" +
+    "Reference's full name:\n" +
+    '(or "cancel" to stop)'
+  );
+});
+
+bot.onText(/\/languages/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const session = sessions.get(chatId) || {};
+  const profile = session.profile || {};
+  const languages = Array.isArray(profile.languages) ? profile.languages : [];
+
+  if (!languages.length) {
+    await bot.sendMessage(
+      chatId,
+      "🌍 No languages saved yet.\n\n" +
+      "Add one:\n" +
+      "/addlanguage Spanish Fluent"
+    );
+    return;
+  }
+
+  let text =
+    "🌍 Your Languages:\n\n";
+
+  languages.forEach((item, i) => {
+    text += `${i + 1}. ${item.language}: ${item.proficiency}\n`;
+  });
+
+  text +=
+    "\nTo remove:\n" +
+    "\"remove language 1\"\n" +
+    "\"remove language Spanish\"\n\n" +
+    "To add:\n" +
+    "/addlanguage French Conversational";
+
+  await bot.sendMessage(chatId, text);
+});
+
+bot.onText(/\/certs/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const session = sessions.get(chatId) || {};
+  const profile = session.profile || {};
+  const certs = Array.isArray(profile.certifications) ? profile.certifications : [];
+
+  if (!certs.length) {
+    await bot.sendMessage(
+      chatId,
+      "📜 No certifications saved yet.\n\n" +
+      "Add one:\n" +
+      "/addcert AWS Solutions Architect 2023"
+    );
+    return;
+  }
+
+  let text =
+    "📜 Your Certifications:\n\n";
+
+  certs.forEach((c, i) => {
+    text += `${i + 1}. ${c.name}`;
+    if (c.issuer) {
+      text += ` — ${c.issuer}`;
+    }
+    if (c.year) {
+      text += ` (${c.year})`;
+    }
+    text += "\n";
+  });
+
+  text +=
+    "\nTo remove:\n" +
+    "\"remove cert 1\"\n" +
+    "\"remove cert AWS\"\n\n" +
+    "To add:\n" +
+    "/addcert";
+
+  await bot.sendMessage(chatId, text);
+});
+
+bot.onText(/\/references/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const session = sessions.get(chatId) || {};
+  const profile = session.profile || {};
+  const refs = Array.isArray(profile.references) ? profile.references : [];
+
+  if (!refs.length) {
+    await bot.sendMessage(
+      chatId,
+      "📞 No references saved yet.\n\n" +
+      "Add one:\n" +
+      "/addreference"
+    );
+    return;
+  }
+
+  let text =
+    "📞 Your References:\n\n";
+
+  refs.forEach((r, i) => {
+    text += `${i + 1}. ${r.name}`;
+    if (r.title) {
+      text += ` — ${r.title}`;
+    }
+    if (r.company) {
+      text += ` at ${r.company}`;
+    }
+    if (r.email) {
+      text += `\n   📧 ${r.email}`;
+    }
+    text += "\n\n";
+  });
+
+  text +=
+    "To remove:\n" +
+    "\"remove reference 1\"\n" +
+    "\"remove reference Sarah\"\n\n" +
+    "To add:\n" +
+    "/addreference";
+
+  await bot.sendMessage(chatId, text);
+});
+
+bot.onText(/\/edit(?:\s+(.+))?/, async (msg) => {
+  const chatId = String(msg.chat.id);
+  const args = String(msg.text || "")
+    .replace(/^\/edit\s*/i, "")
+    .trim();
+
+  if (!args) {
+    await bot.sendMessage(
+      chatId,
+      "✏️ Edit Profile Field\n\n" +
+      "Format:\n" +
+      "/edit [field] [value]\n\n" +
+      "Examples:\n" +
+      "/edit phone 2095551234\n" +
+      "/edit email me@example.com\n" +
+      "/edit linkedin linkedin.com/in/me\n" +
+      "/edit title \"Senior Engineer\"\n" +
+      "/edit company Google\n" +
+      "/edit notice 2 weeks\n" +
+      "/edit salary 150000\n" +
+      "/edit remote \"Remote only\"\n\n" +
+      "All fields:\n" +
+      "phone, email, name, lastname,\n" +
+      "title, company, city, state,\n" +
+      "linkedin, github, portfolio,\n" +
+      "notice, salary, remote,\n" +
+      "auth, visa, clearance"
+    );
+    return;
+  }
+
+  const spaceIdx = args.indexOf(" ");
+  if (spaceIdx === -1) {
+    await bot.sendMessage(
+      chatId,
+      "Please provide both field and value.\n" +
+      "Example: /edit phone 2095551234"
+    );
+    return;
+  }
+
+  const fieldAlias = args
+    .substring(0, spaceIdx)
+    .toLowerCase()
+    .replace(/[^a-z]/g, "");
+  const value = args.substring(spaceIdx + 1).trim();
+  const key = FIELD_ALIASES[fieldAlias];
+
+  if (!key) {
+    await bot.sendMessage(
+      chatId,
+      `⚠️ Unknown field: "${fieldAlias}"\n` +
+      "Type /edit for field list."
+    );
+    return;
+  }
+
+  const validation = validateEditValue(key, value);
+  if (!validation.ok) {
+    await bot.sendMessage(chatId, `⚠️ ${validation.msg}`);
+    return;
+  }
+
+  const finalValue = validation.normalized || value;
+  const session = sessions.get(chatId) || {};
+  const oldValue = cloneForUndo(session.profile?.[key]);
+
+  session.lastEdit = {
+    key,
+    previousValue: oldValue,
+    newValue: cloneForUndo(finalValue),
+    timestamp: Date.now()
+  };
+  sessions.set(chatId, session);
+
+  await updateProfileField(chatId, key, finalValue);
+
+  await bot.sendMessage(
+    chatId,
+    "✅ Updated!\n" +
+    `${key}: ${finalValue}\n\n` +
+    "Synced to extension.\n" +
+    "Type \"undo\" to revert."
+  );
 });
 
 bot.on("document", async (msg) => {
@@ -4793,9 +5842,9 @@ bot.on("document", async (msg) => {
       "Your resume will be automatically\n" +
       "customized for each job you apply to.\n\n" +
       "Fill a job now:\n" +
-      "• Open job application\n" +
-      "• Type \"fill\"\n" +
-      "• Or send a job URL"
+      "â€¢ Open job application\n" +
+      "â€¢ Type \"fill\"\n" +
+      "â€¢ Or send a job URL"
     );
   } catch (err) {
     console.error("[Resume] Telegram upload:", err.message);
@@ -4813,6 +5862,168 @@ bot.on("message", async (msg) => {
 
   let session = sessions.get(chatId) || {};
   const trimmed = text.trim();
+
+  if (session.setupWizard?.active) {
+    const wizard = session.setupWizard;
+
+    if (/^done$/i.test(trimmed)) {
+      await finishSetup(chatId);
+      return;
+    }
+
+    if (/^skip$/i.test(trimmed)) {
+      wizard.step = Number(wizard.step || 0) + 1;
+      sessions.set(chatId, session);
+      await runSetupStep(chatId);
+      return;
+    }
+
+    if (wizard.currentKey) {
+      let answer = trimmed;
+      if (wizard.currentOptions && wizard.currentOptions[answer]) {
+        answer = wizard.currentOptions[answer];
+      }
+      if (typeof wizard.currentParser === "function") {
+        answer = wizard.currentParser(answer);
+      }
+
+      wizard.updates = wizard.updates || {};
+      wizard.updates[wizard.currentKey] = answer;
+
+      session.profile = session.profile || {};
+      session.profile[wizard.currentKey] = answer;
+
+      wizard.step = Number(wizard.step || 0) + 1;
+      sessions.set(chatId, session);
+
+      await bot.sendMessage(chatId, `✅ ${Array.isArray(answer) ? "Saved" : String(answer)}`);
+      await runSetupStep(chatId);
+      return;
+    }
+  }
+
+  if (session.awaitingCert) {
+    const certState = session.awaitingCert;
+    if (/^(skip|done|cancel)$/i.test(trimmed)) {
+      session.awaitingCert = null;
+      sessions.set(chatId, session);
+      await bot.sendMessage(chatId, "Certification wizard cancelled.");
+      return;
+    }
+
+    if (certState.step === "name") {
+      certState.data = { name: trimmed };
+      certState.step = "issuer";
+      sessions.set(chatId, session);
+      await bot.sendMessage(
+        chatId,
+        "Issuer/organization:\n" +
+        "Example: \"Amazon\", \"Google\"\n" +
+        "(or \"skip\")"
+      );
+      return;
+    }
+
+    if (certState.step === "issuer") {
+      certState.data.issuer = /^skip$/i.test(trimmed) ? "" : trimmed;
+      certState.step = "year";
+      sessions.set(chatId, session);
+      await bot.sendMessage(
+        chatId,
+        "Year earned:\n" +
+        "Example: 2023\n" +
+        "(or \"skip\")"
+      );
+      return;
+    }
+
+    if (certState.step === "year") {
+      certState.data.year = /^skip$/i.test(trimmed) ? "" : trimmed;
+      certState.data.expires = "";
+      certState.data.url = "";
+
+      await addCertification(chatId, certState.data);
+
+      session.awaitingCert = null;
+      sessions.set(chatId, session);
+
+      await bot.sendMessage(chatId, `✅ Certification saved!\n${certState.data.name}`);
+      return;
+    }
+  }
+
+  if (session.awaitingRef) {
+    const refState = session.awaitingRef;
+
+    if (/^cancel$/i.test(trimmed)) {
+      session.awaitingRef = null;
+      sessions.set(chatId, session);
+      await bot.sendMessage(chatId, "Reference wizard cancelled.");
+      return;
+    }
+
+    const isSkip = /^skip$/i.test(trimmed);
+    const REF_STEPS = [
+      {
+        key: "name",
+        next: "title",
+        ask: "Their job title:\nExample: \"Engineering Manager\""
+      },
+      {
+        key: "title",
+        next: "company",
+        ask: "Their company:"
+      },
+      {
+        key: "company",
+        next: "email",
+        ask: "Their email:\n(or \"skip\")"
+      },
+      {
+        key: "email",
+        next: "phone",
+        ask: "Their phone:\n(or \"skip\")"
+      },
+      {
+        key: "phone",
+        next: "done",
+        ask: null
+      }
+    ];
+
+    const currentStep = REF_STEPS.find((step) => step.key === refState.step);
+    if (!currentStep) {
+      session.awaitingRef = null;
+      sessions.set(chatId, session);
+      return;
+    }
+
+    refState.data[currentStep.key] = isSkip ? "" : trimmed;
+
+    if (currentStep.next === "done") {
+      const profile = session.profile || {};
+      const refs = Array.isArray(profile.references) ? [...profile.references] : [];
+      refs.push(refState.data);
+      await updateProfileField(chatId, "references", refs);
+
+      session.awaitingRef = null;
+      sessions.set(chatId, session);
+
+      await bot.sendMessage(
+        chatId,
+        "✅ Reference saved!\n" +
+        `${refState.data.name}\n` +
+        `${refState.data.title || ""} at ${refState.data.company || ""}`
+      );
+      return;
+    }
+
+    refState.step = currentStep.next;
+    sessions.set(chatId, session);
+    const nextStep = REF_STEPS.find((step) => step.key === currentStep.next);
+    await bot.sendMessage(chatId, nextStep?.ask || "Continue...");
+    return;
+  }
 
   if (/^continue$/i.test(trimmed)) {
     const sess = sessions.get(chatId) || {};
@@ -4848,7 +6059,7 @@ bot.on("message", async (msg) => {
       return;
     }
 
-    const availMsg = selectedSlots.map((slot) => `• ${slot.label}`).join("\n");
+    const availMsg = selectedSlots.map((slot) => `â€¢ ${slot.label}`).join("\n");
     const replyEmail =
       "Hi,\n\n" +
       "Thank you for reaching out!\n" +
@@ -4864,7 +6075,7 @@ bot.on("message", async (msg) => {
 
     await bot.sendMessage(
       chatId,
-      "📧 Availability email ready:\n\n" +
+      "ðŸ“§ Availability email ready:\n\n" +
       `${replyEmail}\n\n` +
       `Send this to ${pending.company}? (YES/edit)`
     );
@@ -4889,7 +6100,7 @@ bot.on("message", async (msg) => {
       if (event) {
         await bot.sendMessage(
           chatId,
-          "📅 Interview added to calendar!\n" +
+          "ðŸ“… Interview added to calendar!\n" +
           `${pending.company}\n` +
           `${firstSlot.label}\n\n` +
           "Reminder set for 1 hour before."
@@ -4902,7 +6113,7 @@ bot.on("message", async (msg) => {
 
     await bot.sendMessage(
       chatId,
-      `✅ Availability sent to ${pending.company}!\n\n` +
+      `âœ… Availability sent to ${pending.company}!\n\n` +
       `Type "prep ${pending.company}" when interview is confirmed.`
     );
     return;
@@ -4922,13 +6133,13 @@ bot.on("message", async (msg) => {
       );
       await bot.sendMessage(
         chatId,
-        `✅ Follow-up sent to ${pending.job.company}!\n\n` +
+        `âœ… Follow-up sent to ${pending.job.company}!\n\n` +
         "Watching for their reply..."
       );
     } else {
       await bot.sendMessage(
         chatId,
-        "✅ Email copied!\n\n" +
+        "âœ… Email copied!\n\n" +
         `Send it to ${pending?.job?.company || "the company"} manually.\n\n` +
         "To enable auto-send: /connect"
       );
@@ -4963,12 +6174,12 @@ bot.on("message", async (msg) => {
       );
       await bot.sendMessage(
         chatId,
-        `✅ Thank you email sent to ${pending.company}!`
+        `âœ… Thank you email sent to ${pending.company}!`
       );
     } else {
       await bot.sendMessage(
         chatId,
-        "✅ Thank you email ready.\n" +
+        "âœ… Thank you email ready.\n" +
         "Please copy and send manually.\n" +
         "Use /connect to enable auto-send."
       );
@@ -4976,6 +6187,130 @@ bot.on("message", async (msg) => {
     session.pendingThankYou = null;
     sessions.set(chatId, session);
     return;
+  }
+
+  if (
+    !(session?.interviewPrep?.mockInterviewActive &&
+      session?.interviewPrep?.awaitingAnswer)
+  ) {
+    if (/^undo$/i.test(trimmed)) {
+      const undoSession = sessions.get(chatId) || {};
+      const lastEdit = undoSession.lastEdit;
+
+      if (!lastEdit) {
+        await bot.sendMessage(
+          chatId,
+          "Nothing to undo.\n\n" +
+          "Undo is available right after\n" +
+          "an edit or remove command."
+        );
+        return;
+      }
+
+      const age = Date.now() - Number(lastEdit.timestamp || 0);
+      if (age > 5 * 60 * 1000) {
+        undoSession.lastEdit = null;
+        sessions.set(chatId, undoSession);
+        await bot.sendMessage(
+          chatId,
+          "Undo expired.\n" +
+          "Only available within 5 minutes\n" +
+          "of making a change."
+        );
+        return;
+      }
+
+      const { key, previousValue } = lastEdit;
+      if (previousValue === undefined || previousValue === null) {
+        await bot.sendMessage(
+          chatId,
+          "Cannot undo - field did not\n" +
+          "exist before this change."
+        );
+        return;
+      }
+
+      await updateProfileField(chatId, key, previousValue);
+
+      const freshSession = sessions.get(chatId) || undoSession;
+      freshSession.lastEdit = null;
+      sessions.set(chatId, freshSession);
+
+      const displayVal = Array.isArray(previousValue)
+        ? `${previousValue.length} items`
+        : String(previousValue);
+
+      await bot.sendMessage(
+        chatId,
+        "↩️ Undone!\n\n" +
+        `${key} restored to:\n` +
+        `${displayVal}\n\n` +
+        "Synced to extension."
+      );
+      return;
+    }
+
+    const removeMatch = text.match(
+      /^remove\s+(language|cert|certification|reference)s?\s+(.+)$/i
+    );
+    if (removeMatch) {
+      const type = String(removeMatch[1] || "").toLowerCase();
+      const target = String(removeMatch[2] || "").trim();
+      await handleRemoveArrayItem(chatId, type, target);
+      return;
+    }
+
+    const editFieldMatch = text.match(/^edit\s+(\S+)\s+(.+)$/i);
+    if (editFieldMatch && !/^edit\s+cover\s*letter\s+(.+)/i.test(trimmed)) {
+      const alias = String(editFieldMatch[1] || "")
+        .toLowerCase()
+        .replace(/[^a-z]/g, "");
+      const value = String(editFieldMatch[2] || "").trim();
+      const key = FIELD_ALIASES[alias];
+
+      if (!key) {
+        await bot.sendMessage(
+          chatId,
+          `⚠️ Unknown field: "${editFieldMatch[1]}"\n\n` +
+          "Common fields:\n" +
+          "edit phone 2095551234\n" +
+          "edit linkedin linkedin.com/in/...\n" +
+          "edit notice 2 weeks\n" +
+          "edit salary 150000\n" +
+          "edit title Senior Engineer\n" +
+          "edit company Google\n" +
+          "edit remote Remote only"
+        );
+        return;
+      }
+
+      const validation = validateEditValue(key, value);
+      if (!validation.ok) {
+        await bot.sendMessage(chatId, `⚠️ ${validation.msg}`);
+        return;
+      }
+
+      const finalValue = validation.normalized || value;
+      const editSession = sessions.get(chatId) || {};
+      const oldValue = cloneForUndo(editSession.profile?.[key]);
+      editSession.lastEdit = {
+        key,
+        previousValue: oldValue,
+        newValue: cloneForUndo(finalValue),
+        timestamp: Date.now()
+      };
+      sessions.set(chatId, editSession);
+
+      await updateProfileField(chatId, key, finalValue);
+      await bot.sendMessage(
+        chatId,
+        "✅ Updated!\n" +
+        `${key}: ${finalValue}\n\n` +
+        "Synced to your extension.\n" +
+        "Type \"undo\" to revert."
+      );
+      return;
+    }
   }
 
   if (session.awaitingJobSelection) {
@@ -4990,7 +6325,7 @@ bot.on("message", async (msg) => {
         let msgText = "More results:\n\n";
         more.forEach((job, i) => {
           msgText +=
-            `${i + 9}. ${job.company} — ${job.title}\n` +
+            `${i + 9}. ${job.company} â€” ${job.title}\n` +
             `   ${job.location || ""}\n\n`;
         });
         await bot.sendMessage(chatId, msgText);
@@ -5034,8 +6369,8 @@ bot.on("message", async (msg) => {
 
       await bot.sendMessage(
         chatId,
-        `✅ Applying to ${selected.length} job${selected.length > 1 ? "s" : ""}:\n` +
-        selected.map((j, i) => `${i + 1}. ${j.company} — ${j.title}`).join("\n") +
+        `âœ… Applying to ${selected.length} job${selected.length > 1 ? "s" : ""}:\n` +
+        selected.map((j, i) => `${i + 1}. ${j.company} â€” ${j.title}`).join("\n") +
         "\n\nStarting now..."
       );
 
@@ -5067,7 +6402,7 @@ bot.on("message", async (msg) => {
     sessions.set(chatId, session);
     await bot.sendMessage(
       chatId,
-      "✅ Saved work experience.\nType \"fill\" to retry the form."
+      "âœ… Saved work experience.\nType \"fill\" to retry the form."
     );
     return;
   }
@@ -5094,7 +6429,7 @@ bot.on("message", async (msg) => {
     sessions.set(chatId, session);
     await bot.sendMessage(
       chatId,
-      "✅ Saved education.\nType \"fill\" to retry the form."
+      "âœ… Saved education.\nType \"fill\" to retry the form."
     );
     return;
   }
@@ -5114,7 +6449,7 @@ bot.on("message", async (msg) => {
       : rewriteMatch
         ? String(rewriteMatch[1] || "").trim()
         : "rewrite it";
-    await bot.sendMessage(chatId, "✍️ Rewriting cover letter...");
+    await bot.sendMessage(chatId, "âœï¸ Rewriting cover letter...");
 
     const {
       jobDescription,
@@ -5153,7 +6488,7 @@ bot.on("message", async (msg) => {
       const quotedPreview = `"${preview}${newLetter.length > 300 ? "..." : ""}"`;
       await bot.sendMessage(
         chatId,
-        `✅ Cover letter updated:\n\n${quotedPreview}\n\n` +
+        `âœ… Cover letter updated:\n\n${quotedPreview}\n\n` +
         "Reply YES to submit or edit again."
       );
 
@@ -5510,16 +6845,16 @@ bot.on("message", async (msg) => {
       }
       await bot.sendMessage(
         chatId,
-        "⚠️ Calendar not connected.\nUse /connect to link Google.\n\n" +
+        "âš ï¸ Calendar not connected.\nUse /connect to link Google.\n\n" +
         "You can share these sample slots manually:\n" +
-        manualSlots.map((slot) => `• ${slot}`).join("\n")
+        manualSlots.map((slot) => `â€¢ ${slot}`).join("\n")
       );
       return;
     }
 
     await bot.sendMessage(
       chatId,
-      `📅 Checking your availability for ${company} interview...`
+      `ðŸ“… Checking your availability for ${company} interview...`
     );
 
     const slots = await getAvailableSlots(chatId, 7);
@@ -5538,14 +6873,14 @@ bot.on("message", async (msg) => {
     };
     sessions.set(chatId, session);
 
-    let msgText = `📅 Your availability for ${company} interview:\n\n`;
+    let msgText = `ðŸ“… Your availability for ${company} interview:\n\n`;
     slots.forEach((slot, i) => {
       msgText += `${i + 1}. ${slot.label}\n`;
     });
     msgText +=
       "\nReply with slot numbers to offer recruiter:\n" +
-      "\"1 3 5\" — offer these slots\n" +
-      "\"ALL\" — offer all slots";
+      "\"1 3 5\" â€” offer these slots\n" +
+      "\"ALL\" â€” offer all slots";
     await bot.sendMessage(chatId, msgText);
     return;
   }
@@ -5553,7 +6888,7 @@ bot.on("message", async (msg) => {
   const followupMatch = text.match(/^followup\s+(.+)/i);
   if (followupMatch) {
     if (!isWsOpen(session?.ws)) {
-      await bot.sendMessage(chatId, "⚠️ Desktop not connected.\nOpen Chrome with FormPilot.");
+      await bot.sendMessage(chatId, "âš ï¸ Desktop not connected.\nOpen Chrome with FormPilot.");
       return;
     }
     const company = followupMatch[1].trim();
@@ -5572,7 +6907,7 @@ bot.on("message", async (msg) => {
       return;
     }
 
-    await bot.sendMessage(chatId, `✍️ Writing follow-up for ${job.company}...`);
+    await bot.sendMessage(chatId, `âœï¸ Writing follow-up for ${job.company}...`);
     const followUpCount = Number(job.followUpCount || 0);
     const email = await generateFollowUpEmail(job, profile, followUpCount + 1);
 
@@ -5585,7 +6920,7 @@ bot.on("message", async (msg) => {
 
     await bot.sendMessage(
       chatId,
-      `📧 Follow-up for ${job.company}:\n\n` +
+      `ðŸ“§ Follow-up for ${job.company}:\n\n` +
       `Subject: ${email.subject}\n\n` +
       `${email.body}\n\n` +
       (isGoogleConnected(chatId)
@@ -5604,7 +6939,7 @@ bot.on("message", async (msg) => {
   const closeMatch = text.match(/^close\s+(.+)/i);
   if (closeMatch) {
     if (!isWsOpen(session?.ws)) {
-      await bot.sendMessage(chatId, "⚠️ Desktop not connected.\nOpen Chrome with FormPilot.");
+      await bot.sendMessage(chatId, "âš ï¸ Desktop not connected.\nOpen Chrome with FormPilot.");
       return;
     }
     const company = closeMatch[1].trim();
@@ -5618,17 +6953,17 @@ bot.on("message", async (msg) => {
     }
     const update = await updateJobStatusFromServer(chatId, job.id, "archived");
     if (!update?.ok) {
-      await bot.sendMessage(chatId, "⚠️ Could not close this application right now.");
+      await bot.sendMessage(chatId, "âš ï¸ Could not close this application right now.");
       return;
     }
-    await bot.sendMessage(chatId, `📦 Marked ${job.company} as archived.`);
+    await bot.sendMessage(chatId, `ðŸ“¦ Marked ${job.company} as archived.`);
     return;
   }
 
   const thankMatch = text.match(/^thank(?:\s+you)?\s+(.+)/i);
   if (thankMatch) {
     if (!isWsOpen(session?.ws)) {
-      await bot.sendMessage(chatId, "⚠️ Desktop not connected.\nOpen Chrome with FormPilot.");
+      await bot.sendMessage(chatId, "âš ï¸ Desktop not connected.\nOpen Chrome with FormPilot.");
       return;
     }
     const company = thankMatch[1].trim();
@@ -5644,7 +6979,7 @@ bot.on("message", async (msg) => {
     ].filter(Boolean).join(" ") || "";
 
     const subject =
-      `Thank you — Interview for ${job?.role || "the position"} at ${company}`;
+      `Thank you â€” Interview for ${job?.role || "the position"} at ${company}`;
     const body =
       "Hi Hiring Team,\n\n" +
       `Thank you for taking the time to speak with me today about the ${job?.role || "position"} at ${company}.\n\n` +
@@ -5654,7 +6989,7 @@ bot.on("message", async (msg) => {
 
     await bot.sendMessage(
       chatId,
-      "📧 Thank you email:\n\n" +
+      "ðŸ“§ Thank you email:\n\n" +
       `Subject: ${subject}\n\n` +
       `${body}\n\n` +
       (isGoogleConnected(chatId) ? "Send via Gmail? (YES)" : "Copy and send manually.")
@@ -5687,7 +7022,7 @@ bot.on("message", async (msg) => {
     if (!isWsOpen(statusSession.ws)) {
       await bot.sendMessage(
         chatId,
-        "⚠️ Desktop not connected.\n" +
+        "âš ï¸ Desktop not connected.\n" +
         "Open Chrome with FormPilot."
       );
       return;
@@ -5719,29 +7054,29 @@ bot.on("message", async (msg) => {
       statusUpdate.status
     );
     if (!update?.ok) {
-      await bot.sendMessage(chatId, "⚠️ Could not update status right now.");
+      await bot.sendMessage(chatId, "âš ï¸ Could not update status right now.");
       return;
     }
 
     const emoji = {
-      interviewing: "🎯",
-      rejected: "❌",
-      offer: "🎉",
-      archived: "📦",
-      applied: "📤"
-    }[statusUpdate.status] || "✅";
+      interviewing: "ðŸŽ¯",
+      rejected: "âŒ",
+      offer: "ðŸŽ‰",
+      archived: "ðŸ“¦",
+      applied: "ðŸ“¤"
+    }[statusUpdate.status] || "âœ…";
 
     await bot.sendMessage(
       chatId,
       `${emoji} Updated!\n\n` +
-      `${match.company} — ${match.role}\n` +
+      `${match.company} â€” ${match.role}\n` +
       `Status: ${statusUpdate.status}`
     );
     if (statusUpdate.status === "interviewing") {
       setTimeout(async () => {
         await bot.sendMessage(
           chatId,
-          "💡 Send thank you email after your interview?\n\n" +
+          "ðŸ’¡ Send thank you email after your interview?\n\n" +
           `Type "thank ${match.company}" when interview is done.`
         );
       }, 2000);
@@ -5762,7 +7097,7 @@ bot.on("message", async (msg) => {
     const sessionForSearch = sessions.get(chatId) || {};
     await bot.sendMessage(
       chatId,
-      `🔍 Searching for ${jobQuery.title || "matching"} jobs` +
+      `ðŸ” Searching for ${jobQuery.title || "matching"} jobs` +
       `${jobQuery.location ? ` in ${jobQuery.location}` : ""}...`
     );
 
@@ -5930,7 +7265,7 @@ app.get("/auth/google/callback", async (req, res) => {
     if (chatId) {
       await bot.sendMessage(
         chatId,
-        "❌ Google connection failed.\nPlease try /connect again."
+        "âŒ Google connection failed.\nPlease try /connect again."
       );
     }
     return res.send(`
@@ -5976,13 +7311,13 @@ app.get("/auth/google/callback", async (req, res) => {
 
     await bot.sendMessage(
       chatId,
-      "✅ Gmail connected!\n\n" +
-      `📧 ${email}\n\n` +
+      "âœ… Gmail connected!\n\n" +
+      `ðŸ“§ ${email}\n\n` +
       "FormPilot can now:\n" +
-      "• Send follow-up emails\n" +
-      "• Detect interview invites\n" +
-      "• Auto-reply with availability\n" +
-      "• Book calendar events\n\n" +
+      "â€¢ Send follow-up emails\n" +
+      "â€¢ Detect interview invites\n" +
+      "â€¢ Auto-reply with availability\n" +
+      "â€¢ Book calendar events\n\n" +
       "Follow-ups will send automatically\n" +
       "7 days after each application."
     );
@@ -6017,7 +7352,7 @@ app.get("/auth/google/callback", async (req, res) => {
       </head>
       <body>
         <div class="card">
-          <div class="check">✅</div>
+          <div class="check">âœ…</div>
           <h2>Gmail Connected!</h2>
           <p>${email}</p>
           <p>You can close this window and return to Telegram.</p>
@@ -6030,7 +7365,7 @@ app.get("/auth/google/callback", async (req, res) => {
     if (chatId) {
       await bot.sendMessage(
         chatId,
-        `❌ OAuth failed: ${err.message}\nPlease try /connect again.`
+        `âŒ OAuth failed: ${err.message}\nPlease try /connect again.`
       );
     }
     res.status(500).send(`Authentication failed: ${err.message}`);
@@ -6054,3 +7389,5 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(
     `[Server] Listening on port ${PORT}`);
 });
+
+
