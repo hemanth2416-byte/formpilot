@@ -34,7 +34,8 @@
     "activeTab",
     "webNavigation",
     "identity",
-    "notifications"
+    "notifications",
+    "alarms"
   ],
   "oauth2": {
     "client_id": "PLACEHOLDER_CLIENT_ID.apps.googleusercontent.com",

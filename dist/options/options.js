@@ -1,4 +1,4 @@
-function bg(action, payload = {}) {
+﻿function bg(action, payload = {}) {
   return new Promise((resolve) => {
     chrome.runtime.sendMessage({ type: "FP_BG", action, payload }, (res) => {
       if (chrome.runtime.lastError) {
@@ -61,6 +61,33 @@ function showToast(msg) {
   setTimeout(() => t.remove(), 2500);
 }
 
+let profileFormSnapshot = {};
+
+function readProfileFormValues() {
+  const get = (id) => {
+    const node = getEl(id);
+    return node ? String(node.value || "").trim() : "";
+  };
+
+  return {
+    firstName: get("pFirstName"),
+    lastName: get("pLastName"),
+    email: get("pEmail"),
+    phone: get("pPhone"),
+    currentTitle: get("pCurrentTitle"),
+    currentCompany: get("pCurrentCompany"),
+    locationCity: get("pCity"),
+    locationState: get("pState"),
+    linkedin: get("pLinkedin"),
+    github: get("pGithub"),
+    portfolio: get("pPortfolio"),
+    noticePeriod: get("pNoticePeriod"),
+    remotePreference: get("pRemotePreference"),
+    salaryMin: get("pSalaryMin"),
+    salaryMax: get("pSalaryMax")
+  };
+}
+
 async function initTelegram() {
   const data = await new Promise((resolve) => {
     chrome.storage.local.get("fp_telegram", resolve);
@@ -77,25 +104,101 @@ async function initTelegram() {
   if (!statusEl) return;
 
   if (statusRes?.connected) {
-    statusEl.textContent = "🟢 Connected to Telegram";
+    statusEl.textContent = "ðŸŸ¢ Connected to Telegram";
     statusEl.style.color = "#10B981";
     return;
   }
 
   if (cfg.paired && cfg.chatId) {
-    statusEl.textContent = "🟡 Paired but desktop offline";
+    statusEl.textContent = "ðŸŸ¡ Paired but desktop offline";
     statusEl.style.color = "#F59E0B";
     return;
   }
 
   if (cfg?.pairError) {
-    statusEl.textContent = "🔴 " + cfg.pairError;
+    statusEl.textContent = "ðŸ”´ " + cfg.pairError;
     statusEl.style.color = "#EF4444";
     return;
   }
 
   statusEl.textContent = "Not connected";
   statusEl.style.color = "#4A4A6A";
+}
+
+async function loadProfileFields(existingFields = null) {
+  try {
+    let fields = existingFields;
+    if (!fields || typeof fields !== "object") {
+      const result = await bg("GET_PROFILE_FOR_DISPLAY", {});
+      fields = result?.profile?.fields || {};
+    }
+
+    const set = (id, val) => {
+      const node = getEl(id);
+      if (!node) return;
+      node.value = val === undefined || val === null ? "" : String(val);
+    };
+
+    set("pFirstName", fields.firstName);
+    set("pLastName", fields.lastName);
+    set("pEmail", fields.email);
+    set("pPhone", fields.phone);
+    set("pCurrentTitle", fields.currentTitle);
+    set("pCurrentCompany", fields.currentCompany);
+    set("pCity", fields.locationCity || fields.city);
+    set("pState", fields.locationState || fields.state);
+    set("pLinkedin", fields.linkedin);
+    set("pGithub", fields.github || fields.githubUrl);
+    set("pPortfolio", fields.portfolio || fields.portfolioUrl);
+    set("pNoticePeriod", fields.noticePeriod);
+    set("pRemotePreference", fields.remotePreference || fields.workModePreference);
+    set("pSalaryMin", fields.salaryMin || fields.desiredSalaryMin);
+    set("pSalaryMax", fields.salaryMax || fields.desiredSalaryMax);
+    profileFormSnapshot = readProfileFormValues();
+  } catch (err) {
+    console.error("[Options] loadProfileFields error:", err);
+  }
+}
+
+async function saveProfileFields() {
+  const currentValues = readProfileFormValues();
+  const entries = Object.entries(currentValues).filter(([key, value]) => {
+    return value !== String(profileFormSnapshot[key] || "");
+  });
+
+  if (entries.length === 0) {
+    showToast("No profile changes to save");
+    return;
+  }
+
+  let failed = false;
+  for (const [key, value] of entries) {
+    const result = await bg("UPDATE_PROFILE_FIELD", { key, value });
+    if (!result?.ok) {
+      failed = true;
+      console.error("[Options] save field failed:", key, result?.error);
+      break;
+    }
+  }
+
+  if (failed) {
+    alert("Could not save profile fields");
+    return;
+  }
+
+  const btn = getEl("saveProfileBtn");
+  if (btn) {
+    const previous = btn.textContent;
+    btn.textContent = "Saved";
+    btn.disabled = true;
+    setTimeout(() => {
+      btn.textContent = previous;
+      btn.disabled = false;
+    }, 2000);
+  }
+
+  showToast("Profile saved");
+  await init();
 }
 
 async function init() {
@@ -112,6 +215,7 @@ async function init() {
     setText("profileNameDisplay", firstName);
     setText("profileStrengthDisplay", strength + "% complete");
     setWidth("profileProgressBar", strength + "%");
+    await loadProfileFields(fields);
 
     const aiProvider = String(fields.aiProvider || "").toLowerCase();
     if (["gemini", "openai", "claude"].includes(aiProvider)) {
@@ -333,7 +437,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const statusEl = getEl("telegramStatus");
     if (statusEl) {
-      statusEl.textContent = "🟡 Connecting...";
+      statusEl.textContent = "ðŸŸ¡ Connecting...";
       statusEl.style.color = "#F59E0B";
     }
 
@@ -343,14 +447,14 @@ document.addEventListener("DOMContentLoaded", () => {
       const status = await bg("GET_TELEGRAM_STATUS", {});
       if (status?.connected) {
         if (statusEl) {
-          statusEl.textContent = "🟢 Connected!";
+          statusEl.textContent = "ðŸŸ¢ Connected!";
           statusEl.style.color = "#10B981";
         }
-        showToast("Telegram connected ✅");
+        showToast("Telegram connected âœ…");
       } else {
         if (statusEl) {
           const reason = status?.pairError ? `Failed - ${status.pairError}` : "Failed - check URL and code";
-          statusEl.textContent = "🔴 " + reason;
+          statusEl.textContent = "ðŸ”´ " + reason;
           statusEl.style.color = "#EF4444";
         }
       }
@@ -363,18 +467,23 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!statusEl) return;
 
     if (status?.connected) {
-      statusEl.textContent = "🟢 Connected";
+      statusEl.textContent = "ðŸŸ¢ Connected";
       statusEl.style.color = "#10B981";
       return;
     }
 
     if (status?.paired) {
-      statusEl.textContent = "🟡 Paired but offline";
+      statusEl.textContent = "ðŸŸ¡ Paired but offline";
       statusEl.style.color = "#F59E0B";
       return;
     }
 
-    statusEl.textContent = "🔴 Not connected";
+    statusEl.textContent = "ðŸ”´ Not connected";
     statusEl.style.color = "#EF4444";
   });
+
+  getEl("saveProfileBtn")?.addEventListener("click", saveProfileFields);
 });
+
+
+

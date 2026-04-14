@@ -202,6 +202,53 @@ function compactProfileFields(fields = {}) {
   return out;
 }
 
+function parseMetaTimestamp(value) {
+  if (!value) return 0;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : 0;
+  }
+  const parsed = Date.parse(String(value));
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function normalizeStoredTimestamp(value) {
+  const parsed = parseMetaTimestamp(value);
+  return parsed ? new Date(parsed).toISOString() : nowIso();
+}
+
+function compactProfileFieldMeta(fieldMeta = {}, fields = {}) {
+  const safeMeta = fieldMeta && typeof fieldMeta === "object" ? fieldMeta : {};
+  const safeFields = fields && typeof fields === "object" ? fields : {};
+  const keys = new Set([
+    ...Object.keys(safeFields),
+    ...Object.keys(safeMeta)
+  ]);
+  const next = {};
+
+  for (const key of keys) {
+    if (key === "resumeFileData") continue;
+    const meta = safeMeta[key];
+    if (!meta || typeof meta !== "object") continue;
+    next[key] = {
+      source: String(meta.source || "").trim() || "user_said",
+      confidence: String(meta.confidence || "").trim() || "high",
+      learnedFrom: String(meta.learnedFrom || "").trim() || "onboarding",
+      savedAt: normalizeStoredTimestamp(meta.savedAt)
+    };
+  }
+
+  return next;
+}
+
+function buildProfileSyncPayload(profile, state) {
+  const fields = compactProfileFields(profile?.fields || {});
+  return {
+    profile: fields,
+    fieldMeta: compactProfileFieldMeta(profile?.fieldMeta || {}, fields),
+    profileUpdatedAt: profile?.updatedAt || state?.updatedAt || nowIso()
+  };
+}
+
 function socketSend(payload) {
   if (!isSocketOpen()) return false;
   try {
@@ -241,66 +288,81 @@ async function syncProfileToTelegram() {
   if (!isSocketOpen()) return;
   const state = await getState();
   const profile = state.profilesById?.[state.activeProfileId] || null;
-  const profileFields = compactProfileFields(profile?.fields || {});
-  socketSend({ type: "PROFILE_SYNC", profile: profileFields });
+  socketSend({
+    type: "PROFILE_SYNC",
+    ...buildProfileSyncPayload(profile, state)
+  });
 }
 
-async function updateActiveProfileFieldInState(key, value) {
+async function syncJobsToTelegram() {
+  if (!isSocketOpen()) return;
+  const jobsResult = await handleGetJobs();
+  const statsResult = await handleGetJobStats();
+  socketSend({
+    type: "JOBS_DATA",
+    payload: {
+      jobs: Array.isArray(jobsResult?.jobs) ? jobsResult.jobs : [],
+      stats: statsResult?.stats || {},
+      syncedAt: Date.now()
+    },
+    syncedAt: Date.now()
+  });
+}
+
+async function updateActiveProfileFieldInState(key, value, options = {}) {
   const fieldKey = String(key || "").trim();
   if (!fieldKey) {
     return { ok: false, error: "Missing key" };
   }
-
-  const result = await chrome.storage.local.get(STATE_KEY);
-  const state = result?.[STATE_KEY] || {};
-  const profileId = state.activeProfileId;
-
-  if (!profileId) {
-    return { ok: false, error: "No active profile" };
-  }
-
-  state.profilesById = state.profilesById || {};
-  state.profilesById[profileId] = state.profilesById[profileId] || {};
-  state.profilesById[profileId].fields = state.profilesById[profileId].fields || {};
-  state.profilesById[profileId].fields[fieldKey] = value;
-  state.updatedAt = nowIso();
-
-  await chrome.storage.local.set({
-    [STATE_KEY]: state
-  });
-
-  return { ok: true, profileId };
+  const metaPatch = options.fieldMeta && typeof options.fieldMeta === "object"
+    ? { [fieldKey]: options.fieldMeta }
+    : undefined;
+  const result = await saveProfile(
+    null,
+    {
+      fields: { [fieldKey]: value },
+      ...(metaPatch ? { fieldMeta: metaPatch } : {})
+    },
+    {
+      hostname: String(options.hostname || "extension_ui").trim() || "extension_ui",
+      source: String(options.source || "").trim() || (metaPatch ? "server_sync" : "user_said"),
+      updatedAt: options.updatedAt
+    }
+  );
+  return {
+    ok: true,
+    profileId: result.profile?.id || null,
+    profileUpdatedAt: result.profile?.updatedAt || null
+  };
 }
 
-async function updateActiveProfileBatchInState(fields) {
+async function updateActiveProfileBatchInState(fields, options = {}) {
   const patch = fields && typeof fields === "object" ? fields : {};
   const keys = Object.keys(patch);
   if (keys.length === 0) {
     return { ok: true, count: 0 };
   }
-
-  const result = await chrome.storage.local.get(STATE_KEY);
-  const state = result?.[STATE_KEY] || {};
-  const profileId = state.activeProfileId;
-
-  if (!profileId) {
-    return { ok: false, error: "No active profile" };
-  }
-
-  state.profilesById = state.profilesById || {};
-  state.profilesById[profileId] = state.profilesById[profileId] || {};
-  state.profilesById[profileId].fields = state.profilesById[profileId].fields || {};
-
-  for (const [k, v] of Object.entries(patch)) {
-    state.profilesById[profileId].fields[k] = v;
-  }
-  state.updatedAt = nowIso();
-
-  await chrome.storage.local.set({
-    [STATE_KEY]: state
-  });
-
-  return { ok: true, profileId, count: keys.length };
+  const metaPatch = options.fieldMeta && typeof options.fieldMeta === "object"
+    ? options.fieldMeta
+    : undefined;
+  const result = await saveProfile(
+    null,
+    {
+      fields: patch,
+      ...(metaPatch ? { fieldMeta: metaPatch } : {})
+    },
+    {
+      hostname: String(options.hostname || "extension_ui").trim() || "extension_ui",
+      source: String(options.source || "").trim() || (metaPatch ? "server_sync" : "user_said"),
+      updatedAt: options.updatedAt
+    }
+  );
+  return {
+    ok: true,
+    profileId: result.profile?.id || null,
+    count: keys.length,
+    profileUpdatedAt: result.profile?.updatedAt || null
+  };
 }
 
 function compactFilledForTelegram(filled = []) {
@@ -634,7 +696,10 @@ function pickActiveId(activeId, profilesById) {
 const SOURCE_RELIABILITY = {
   resume: 1,
   form_learned: 2,
-  user_said: 3
+  user_said: 3,
+  dashboard: 3,
+  telegram: 3,
+  server_sync: 3
 };
 
 const CONFIDENCE_RANK = {
@@ -643,18 +708,49 @@ const CONFIDENCE_RANK = {
 };
 
 function inferMetaDefaults(patch, options = {}) {
+  const explicitSource = String(options.source || "").trim();
+  const explicitLearnedFrom = String(options.learnedFrom || "").trim();
+  const savedAt = normalizeStoredTimestamp(options.updatedAt || options.savedAt);
   const fieldsPatch = patch?.fields || {};
   const hasResumeArrays =
     Array.isArray(fieldsPatch.education) || Array.isArray(fieldsPatch.experience);
   if (hasResumeArrays) {
-    return { source: "resume", confidence: "high", learnedFrom: "resume" };
+    return {
+      source: "resume",
+      confidence: "high",
+      learnedFrom: "resume",
+      savedAt
+    };
+  }
+  if (explicitSource) {
+    return {
+      source: explicitSource,
+      confidence: "high",
+      learnedFrom: explicitLearnedFrom || explicitSource,
+      savedAt
+    };
   }
   const learnedFrom = String(options.hostname || "").trim() || "onboarding";
-  return { source: "user_said", confidence: "high", learnedFrom };
+  return {
+    source: "user_said",
+    confidence: "high",
+    learnedFrom,
+    savedAt
+  };
 }
 
 function shouldUpdateFieldMeta(existingMeta, nextMeta) {
   if (!existingMeta) return true;
+  const currSavedAt = parseMetaTimestamp(existingMeta.savedAt);
+  const nextSavedAt = parseMetaTimestamp(nextMeta.savedAt);
+  if (nextSavedAt && currSavedAt) {
+    if (nextSavedAt > currSavedAt) return true;
+    if (nextSavedAt < currSavedAt) return false;
+  } else if (!currSavedAt && nextSavedAt) {
+    return true;
+  } else if (currSavedAt && !nextSavedAt) {
+    return false;
+  }
 
   const currRel = SOURCE_RELIABILITY[existingMeta.source] || 0;
   const nextRel = SOURCE_RELIABILITY[nextMeta.source] || 0;
@@ -680,7 +776,7 @@ function mergeFieldMeta(existingFieldMeta, fieldsPatch, defaults, incomingMeta =
     const metaCandidate = {
       source: incomingMeta?.[key]?.source || defaults.source,
       confidence: incomingMeta?.[key]?.confidence || defaults.confidence,
-      savedAt: nowIso(),
+      savedAt: incomingMeta?.[key]?.savedAt || defaults.savedAt || nowIso(),
       learnedFrom: incomingMeta?.[key]?.learnedFrom || defaults.learnedFrom
     };
 
@@ -978,7 +1074,8 @@ async function saveProfile(profileId, patch, options = {}) {
   const fieldMeta = mergeFieldMeta(current.fieldMeta, fieldsPatch, defaults, patch?.fieldMeta || {});
   const name = patch?.name || current.name || computeNameFromFields(fields, "Applicant");
   const rules = Array.isArray(current.rules) ? [...current.rules] : [];
-  const next = { ...current, name, fields, fieldMeta, rules, updatedAt: nowIso() };
+  const nextUpdatedAt = normalizeStoredTimestamp(options.updatedAt);
+  const next = { ...current, name, fields, fieldMeta, rules, updatedAt: nextUpdatedAt };
   state.profilesById[id] = next;
   state.updatedAt = nowIso();
   await writeState(state);
@@ -1882,16 +1979,19 @@ async function handleRecordJob(payload) {
   } catch {
     milestone = null;
   }
+  await syncJobsToTelegram();
   return { ok: true, record, milestone };
 }
 
 async function handleUpdateJob(payload) {
   await updateJobStatus(payload.id, payload.status);
+  await syncJobsToTelegram();
   return { ok: true };
 }
 
 async function handleDeleteJob(payload) {
   await deleteApplication(payload.id);
+  await syncJobsToTelegram();
   return { ok: true };
 }
 
@@ -2170,6 +2270,7 @@ async function handleServerMessage(msg) {
         }
       });
       await syncProfileToTelegram();
+      await syncJobsToTelegram();
       break;
     }
 
@@ -2177,6 +2278,7 @@ async function handleServerMessage(msg) {
       fpPairError = null;
       await setTelegramConfig({ paired: true, pairError: null });
       await syncProfileToTelegram();
+      await syncJobsToTelegram();
       break;
     }
 
@@ -2286,7 +2388,12 @@ async function handleServerMessage(msg) {
     case "UPDATE_PROFILE_FIELD": {
       const key = String(msg.key || "").trim();
       try {
-        const updated = await updateActiveProfileFieldInState(key, msg.value);
+        const updated = await updateActiveProfileFieldInState(key, msg.value, {
+          updatedAt: msg.profileUpdatedAt,
+          fieldMeta: msg?.fieldMeta?.[key] || msg?.fieldMeta || null,
+          source: "server_sync",
+          hostname: "telegram_sync"
+        });
         if (!updated.ok) {
           socketSend({
             type: "PROFILE_FIELD_SAVED",
@@ -2318,7 +2425,12 @@ async function handleServerMessage(msg) {
     case "UPDATE_PROFILE_BATCH": {
       const fields = msg?.fields && typeof msg.fields === "object" ? msg.fields : {};
       try {
-        const updated = await updateActiveProfileBatchInState(fields);
+        const updated = await updateActiveProfileBatchInState(fields, {
+          updatedAt: msg.profileUpdatedAt,
+          fieldMeta: msg?.fieldMeta,
+          source: "server_sync",
+          hostname: "telegram_sync"
+        });
         if (!updated.ok) {
           socketSend({
             type: "PROFILE_BATCH_SAVED",
@@ -2465,6 +2577,7 @@ async function connectToServer(force = false) {
     }
     await setTelegramConfig({ paired: true, pairError: null });
     await syncProfileToTelegram();
+    await syncJobsToTelegram();
 
     const pending = await chrome.storage.local.get(TELEGRAM_PENDING_URL_KEY);
     const pendingUrl = String(pending?.[TELEGRAM_PENDING_URL_KEY] || "").trim();
@@ -2532,7 +2645,7 @@ async function pairWithCode(code, serverUrl) {
     socketSend({
       type: "PAIR",
       code: normalizedCode,
-      profile: compactProfileFields(profile?.fields || {})
+      ...buildProfileSyncPayload(profile, state)
     });
   };
 

@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 
 function reasonText(reason) {
   const key = String(reason || "").toLowerCase();
+  if (key.includes("captcha")) return "solve the captcha manually, then retry fill";
   if (key.includes("not_in_profile")) return "not in your profile yet";
   if (key.includes("low_confidence")) return "not sure what to put here";
   if (key.includes("privacy_rule")) return "skipped by your privacy rules";
@@ -80,17 +81,33 @@ function renderProfile(profileResult) {
 }
 
 function renderFillResult(result) {
-  const filled = result?.totals?.filled || 0;
-  const skippedItems = (result?.frames || []).flatMap((f) => f?.skipped || []);
+  const filled = Array.isArray(result?.filled)
+    ? result.filled.length
+    : Number(result?.totals?.filled || 0);
+  const skippedItems = Array.isArray(result?.skipped)
+    ? result.skipped
+    : (result?.frames || []).flatMap((f) => f?.skipped || []);
+  const blockedItems = Array.isArray(result?.blocked)
+    ? result.blocked
+    : [];
   const summary = $("fillSummary");
   const list = $("skippedList");
 
   summary.textContent = `Filled ${filled} fields ✅`;
   list.innerHTML = "";
 
-  if (skippedItems.length > 0) {
-    summary.textContent += `\n${skippedItems.length} need your input`;
-    for (const item of skippedItems) {
+  const manualItems = [
+    ...skippedItems,
+    ...blockedItems.map((item) => ({
+      ...item,
+      key: item?.key || item?.fieldKey || item?.fieldId || "captcha",
+      reason: item?.reason || item?.blockedReason || "sensitive"
+    }))
+  ];
+
+  if (manualItems.length > 0) {
+    summary.textContent += `\n${manualItems.length} need your input`;
+    for (const item of manualItems) {
       const key = item?.key || item?.fieldKey || item?.fieldId || "";
       const row = document.createElement("div");
       row.className = "skipped-item";

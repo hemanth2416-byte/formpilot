@@ -286,6 +286,35 @@ describe("runFill — integration with scanFields", () => {
     expect(skipped).toBe(true);
   });
 
+  it("fills city and state fields from locationCity/locationState aliases", async () => {
+    makeInput({
+      name: "city",
+      id: "city-field-alias",
+      labelText: "City",
+      placeholder: "city"
+    });
+    makeInput({
+      name: "state",
+      id: "state-field-alias",
+      labelText: "State",
+      placeholder: "state"
+    });
+
+    const aliasProfile = {
+      fields: {
+        locationCity: "San Jose",
+        locationState: "CA"
+      }
+    };
+
+    const result = await runFill(aliasProfile, SETTINGS);
+
+    expect(document.querySelector("#city-field-alias").value).toBe("San Jose");
+    expect(document.querySelector("#state-field-alias").value).toBe("CA");
+    expect(result.skipped.some((s) => s.key === "city")).toBe(false);
+    expect(result.skipped.some((s) => s.key === "state")).toBe(false);
+  });
+
   it("returns { filled, skipped, blocked } structure", async () => {
     const result = await runFill(PROFILE, SETTINGS);
     expect(result).toHaveProperty("filled");

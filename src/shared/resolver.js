@@ -294,5 +294,19 @@ export function getValueForKey(key, profile, settings) {
     return phoneType || "Mobile";
   }
 
+  if (key === "city") {
+    const city = String(profile?.city || "").trim();
+    if (city) return city;
+    const locationCity = String(profile?.locationCity || "").trim();
+    return locationCity || null;
+  }
+
+  if (key === "state") {
+    const state = String(profile?.state || "").trim();
+    if (state) return state;
+    const locationState = String(profile?.locationState || "").trim();
+    return locationState || null;
+  }
+
   return profile?.[key] ?? null;
 }

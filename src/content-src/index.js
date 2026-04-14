@@ -6,7 +6,7 @@ import { BUILD_STAMP, BUILD_HASH } from "../shared/buildStamp.js";
 import { registerHandlers } from "./messenger.js";
 import { BG_ACTIONS } from "../shared/constants.js";
 import { runFill, fillField, normalizeField, fillAndVerify, scanPageErrors } from "./filler.js";
-import { watchForCaptcha } from "./domWatcher.js";
+import { hasActiveCaptcha, watchForCaptcha } from "./domWatcher.js";
 import { getEncouragement } from "../shared/encouragement.js";
 import { calculateMinutesSaved } from "../shared/timeUtils.js";
 import { scanAllFields } from "../shared/scanner.js";
@@ -864,14 +864,10 @@ function detectBlockers() {
     };
   }
 
-  if (
-    document.querySelector(
-      ".g-recaptcha, [data-sitekey], iframe[src*='captcha'], iframe[src*='recaptcha']"
-    )
-  ) {
+  if (hasActiveCaptcha()) {
     return {
       type: "CAPTCHA",
-      message: "There is a CAPTCHA. Please solve it manually then type \"fill\""
+      message: "Active CAPTCHA detected. Solve it manually and FormPilot will resume when the challenge clears."
     };
   }
 
@@ -2140,8 +2136,6 @@ function injectTriggerButton() {
   shadow.appendChild(wrap);
   document.body.appendChild(host);
 
-  watchForCaptcha(pill);
-
   const botState = {
     isOpen: false,
     drag: null,
@@ -2163,7 +2157,55 @@ function injectTriggerButton() {
   let observerDebounce = null;
   let observerSuppressedUntil = 0;
   let fillInFlight = false;
+  let captchaResumePending = false;
+  let captchaResumeConfirmed = false;
+  let captchaResumeTimer = null;
   let cachedProfileForBroadcast = null;
+
+  function clearCaptchaResumeTimer() {
+    if (!captchaResumeTimer) return;
+    window.clearTimeout(captchaResumeTimer);
+    captchaResumeTimer = null;
+  }
+
+  function rememberCaptchaPause(confirmed = false) {
+    captchaResumePending = true;
+    captchaResumeConfirmed = Boolean(confirmed);
+    clearCaptchaResumeTimer();
+  }
+
+  async function resumeAfterCaptchaIfReady() {
+    if (!captchaResumePending) return;
+    if (fillInFlight) return;
+    if (hasActiveCaptcha()) return;
+    if (typeof fpTriggerFillRequest !== "function") return;
+
+    const shouldConfirm = captchaResumeConfirmed;
+    captchaResumePending = false;
+    captchaResumeConfirmed = false;
+    clearCaptchaResumeTimer();
+
+    addBotMessage("CAPTCHA cleared. Resuming fill...");
+    agentState = AgentState.FILLING;
+    await fpTriggerFillRequest(shouldConfirm);
+  }
+
+  watchForCaptcha(pill, (captchaActive) => {
+    const pillText = shadow.getElementById("fp-pill-text");
+    if (pillText && captchaActive) {
+      pillText.style.display = "inline";
+      pillText.textContent = "Solve captcha";
+    }
+
+    if (!captchaActive && captchaResumePending) {
+      clearCaptchaResumeTimer();
+      captchaResumeTimer = window.setTimeout(() => {
+        resumeAfterCaptchaIfReady().catch((err) => {
+          console.warn("[FP] CAPTCHA resume failed:", err?.message || err);
+        });
+      }, 800);
+    }
+  });
 
   function triggerFillIframes(profile, settings = {}, rules = [], confirmed = false) {
     const effectiveProfile = profile || cachedProfileForBroadcast || null;
@@ -3740,11 +3782,17 @@ Just the question, nothing else.`;
       triggerFillIframes(res.profile, res.settings || {}, res.rules || [], confirmed);
       const blocker = detectBlockers();
       if (blocker) {
+        if (String(blocker.type || "").toUpperCase() === "CAPTCHA") {
+          rememberCaptchaPause(confirmed);
+        }
         await sendTelegramBridgeMessage("FORM_BLOCKED", blocker);
         addBotMessage(`⚠️ ${blocker.message}`);
         agentState = AgentState.WAITING;
         return;
       }
+      captchaResumePending = false;
+      captchaResumeConfirmed = false;
+      clearCaptchaResumeTimer();
 
       const snapshot = extractFormSnapshot();
       fpPendingPlan = {

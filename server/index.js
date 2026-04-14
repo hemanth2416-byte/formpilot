@@ -14,8 +14,8 @@ const crypto = require('crypto');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const os = require('os');
 const { google } = require('googleapis');
+const { createRuntimeStatePersistence } = require('./stateStore');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const PORT = process.env.PORT || 3000;
@@ -38,6 +38,21 @@ const GOOGLE_SCOPES = [
   "https://www.googleapis.com/auth/calendar.events",
   "https://www.googleapis.com/auth/calendar.readonly"
 ];
+const DASHBOARD_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SERVER_DATA_DIR = path.join(__dirname, 'data');
+const SERVER_UPLOAD_DIR = path.join(SERVER_DATA_DIR, 'uploads');
+const SERVER_GENERATED_DIR = path.join(SERVER_DATA_DIR, 'generated');
+
+fs.mkdirSync(SERVER_UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(SERVER_GENERATED_DIR, { recursive: true });
+
+function buildStoredFilePath(dirPath, prefix, ext = '') {
+  const suffix = crypto.randomBytes(6).toString('hex');
+  return path.join(
+    dirPath,
+    `${prefix}_${Date.now()}_${suffix}${ext}`
+  );
+}
 
 console.log('[Config] PORT:', PORT);
 console.log('[Config] TOKEN length:',
@@ -96,11 +111,22 @@ const pendingQuestions = new Map();
 const searchCooldowns = new Map();
 // chatId -> oauth tokens
 const googleTokens = new Map();
-// token -> chatId
+// token -> { chatId, expiresAt }
 const authTokens = new Map();
+const runtimeStatePersistence = createRuntimeStatePersistence({
+  sessions,
+  pairingCodes,
+  chatToUser,
+  pendingQuestions,
+  searchCooldowns,
+  googleTokens,
+  authTokens
+});
+
+runtimeStatePersistence.hydrate();
 
 const upload = multer({
-  dest: os.tmpdir(),
+  dest: SERVER_UPLOAD_DIR,
   limits: {
     fileSize: 10 * 1024 * 1024
   },
@@ -132,10 +158,10 @@ function generateCode() {
 
 function generateDashboardToken(chatId) {
   const token = crypto.randomBytes(32).toString("hex");
-  authTokens.set(token, String(chatId || ""));
-  setTimeout(() => {
-    authTokens.delete(token);
-  }, 30 * 24 * 60 * 60 * 1000);
+  authTokens.set(token, {
+    chatId: String(chatId || ""),
+    expiresAt: Date.now() + DASHBOARD_TOKEN_TTL_MS
+  });
   return token;
 }
 
@@ -148,8 +174,16 @@ function requireDashboardAuth(req, res, next) {
     });
   }
 
-  const chatId = authTokens.get(token);
-  if (!chatId) {
+  const authEntry = authTokens.get(token);
+  const chatId = typeof authEntry === "string"
+    ? authEntry
+    : String(authEntry?.chatId || "");
+  const expiresAt = typeof authEntry === "object"
+    ? Number(authEntry?.expiresAt || 0)
+    : 0;
+
+  if (!chatId || (expiresAt && Date.now() > expiresAt)) {
+    authTokens.delete(token);
     return res.status(401).json({
       error: "Invalid or expired token"
     });
@@ -191,6 +225,7 @@ function saveGoogleTokens(chatId, tokens) {
   googleTokens.set(key, nextTokens);
   const session = sessions.get(key) || {};
   session.googleTokens = nextTokens;
+  session.googleConnectedAt = Date.now();
   sessions.set(key, session);
 }
 
@@ -1703,9 +1738,10 @@ async function customizeResume(chatId, jobDescription, company, role) {
       .replace(/[^a-zA-Z0-9]/g, "_")
       .toLowerCase();
 
-    const outputPath = path.join(
-      os.tmpdir(),
-      `resume_${safeName}_${Date.now()}.docx`
+    const outputPath = buildStoredFilePath(
+      SERVER_GENERATED_DIR,
+      `resume_${safeName}`,
+      ".docx"
     );
 
     const isOriginalDocx = String(resume.docxPath).includes("_original.docx");
@@ -2300,6 +2336,9 @@ async function requestJobsFromExtension(chatId) {
     const resolver = (data) => {
       clearTimeout(timeout);
       const latest = sessions.get(chatId) || {};
+      if (data && typeof data === "object") {
+        cacheJobsSnapshot(chatId, data);
+      }
       if (latest.pendingJobsRequest === resolver) {
         latest.pendingJobsRequest = null;
         sessions.set(chatId, latest);
@@ -2329,6 +2368,572 @@ async function requestJobsFromExtension(chatId) {
       resolve(null);
     }
   });
+}
+
+function queueProfilePatch(session, patch, fieldMetaPatch = {}) {
+  if (!patch || typeof patch !== "object") return;
+  const existing = session.pendingProfilePatch && typeof session.pendingProfilePatch === "object"
+    ? session.pendingProfilePatch
+    : {};
+  const existingFieldMeta = session.pendingProfileFieldMeta && typeof session.pendingProfileFieldMeta === "object"
+    ? session.pendingProfileFieldMeta
+    : {};
+  session.pendingProfilePatch = {
+    ...existing,
+    ...patch
+  };
+  session.pendingProfileFieldMeta = {
+    ...existingFieldMeta,
+    ...(fieldMetaPatch && typeof fieldMetaPatch === "object" ? fieldMetaPatch : {})
+  };
+}
+
+function flushPendingProfileSync(chatId) {
+  const session = sessions.get(chatId) || {};
+  const ws = session.ws;
+  const patch = session.pendingProfilePatch && typeof session.pendingProfilePatch === "object"
+    ? session.pendingProfilePatch
+    : null;
+  const fieldMeta = session.pendingProfileFieldMeta && typeof session.pendingProfileFieldMeta === "object"
+    ? session.pendingProfileFieldMeta
+    : {};
+
+  if (!patch || Object.keys(patch).length === 0) {
+    return false;
+  }
+
+  if (!isWsOpen(ws)) {
+    return false;
+  }
+
+  const sent = sendWs(ws, {
+    type: "UPDATE_PROFILE_BATCH",
+    fields: patch,
+    fieldMeta,
+    profileUpdatedAt: Number(session.profileUpdatedAt || Date.now())
+  });
+
+  if (sent) {
+    delete session.pendingProfilePatch;
+    delete session.pendingProfileFieldMeta;
+    sessions.set(chatId, session);
+  }
+
+  return sent;
+}
+
+function queueJobStatusUpdate(session, payload) {
+  if (!payload?.id || !payload?.status) return;
+  const current = Array.isArray(session.pendingJobUpdates)
+    ? session.pendingJobUpdates
+    : [];
+
+  session.pendingJobUpdates = [
+    ...current.filter((item) => String(item?.id || "") !== String(payload.id)),
+    {
+      id: String(payload.id),
+      status: String(payload.status),
+      queuedAt: Date.now()
+    }
+  ];
+}
+
+function flushPendingJobSync(chatId) {
+  const session = sessions.get(chatId) || {};
+  const ws = session.ws;
+  const pending = Array.isArray(session.pendingJobUpdates)
+    ? session.pendingJobUpdates
+    : [];
+
+  if (pending.length === 0 || !isWsOpen(ws)) {
+    return false;
+  }
+
+  const remaining = [];
+  for (const update of pending) {
+    const sent = sendWs(ws, {
+      type: "UPDATE_JOB_STATUS",
+      payload: {
+        id: update.id,
+        status: update.status
+      }
+    });
+
+    if (!sent) {
+      remaining.push(update);
+    }
+  }
+
+  if (remaining.length > 0) {
+    session.pendingJobUpdates = remaining;
+  } else {
+    delete session.pendingJobUpdates;
+  }
+  sessions.set(chatId, session);
+  return true;
+}
+
+function safeJsonClone(value, fallback) {
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return fallback;
+  }
+}
+
+function parseSyncTimestamp(value) {
+  if (!value) return 0;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : 0;
+  }
+  const parsed = Date.parse(String(value));
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function normalizeFieldMetaEntry(value, fallbackSavedAt = 0, defaultSource = "server_sync") {
+  const raw = value && typeof value === "object" ? value : {};
+  const source = String(raw.source || defaultSource || "server_sync").trim() || "server_sync";
+  const confidence = String(raw.confidence || "high").trim() || "high";
+  const learnedFrom = String(raw.learnedFrom || source).trim() || source;
+  const savedAt = parseSyncTimestamp(raw.savedAt) || Number(fallbackSavedAt || 0) || 0;
+  return {
+    source,
+    confidence,
+    learnedFrom,
+    savedAt
+  };
+}
+
+function normalizeProfileFieldMeta(fieldMeta, profile, fallbackSavedAt = 0, defaultSource = "server_sync") {
+  const safeProfile = profile && typeof profile === "object" ? profile : {};
+  const safeMeta = fieldMeta && typeof fieldMeta === "object" ? fieldMeta : {};
+  const keys = new Set([
+    ...Object.keys(safeProfile),
+    ...Object.keys(safeMeta)
+  ]);
+  const next = {};
+
+  for (const key of keys) {
+    next[key] = normalizeFieldMetaEntry(safeMeta[key], fallbackSavedAt, defaultSource);
+  }
+
+  return next;
+}
+
+function getFieldSavedAt(meta, fallbackSavedAt = 0) {
+  return parseSyncTimestamp(meta?.savedAt) || Number(fallbackSavedAt || 0) || 0;
+}
+
+function buildFieldMetaPatch(fields, fieldMeta, options = {}) {
+  const safeFields = fields && typeof fields === "object" ? fields : {};
+  const safeMeta = fieldMeta && typeof fieldMeta === "object" ? fieldMeta : {};
+  const savedAt = Number(options.savedAt || 0) || Date.now();
+  const source = String(options.source || "server_sync").trim() || "server_sync";
+  const next = {};
+
+  for (const key of Object.keys(safeFields)) {
+    next[key] = normalizeFieldMetaEntry(safeMeta[key], savedAt, source);
+  }
+
+  return next;
+}
+
+function mergeProfileRecords(baseProfile, baseFieldMeta, incomingProfile, incomingFieldMeta, options = {}) {
+  const safeBaseProfile = baseProfile && typeof baseProfile === "object"
+    ? safeJsonClone(baseProfile, {})
+    : {};
+  const safeIncomingProfile = incomingProfile && typeof incomingProfile === "object"
+    ? incomingProfile
+    : {};
+  const baseUpdatedAt = Number(options.baseUpdatedAt || 0) || 0;
+  const incomingUpdatedAt = Number(options.incomingUpdatedAt || 0) || 0;
+  const mergedProfile = { ...safeBaseProfile };
+  const mergedFieldMeta = normalizeProfileFieldMeta(
+    baseFieldMeta,
+    safeBaseProfile,
+    baseUpdatedAt,
+    options.baseSource || "server_sync"
+  );
+  const normalizedIncomingMeta = buildFieldMetaPatch(
+    safeIncomingProfile,
+    incomingFieldMeta,
+    {
+      savedAt: incomingUpdatedAt,
+      source: options.incomingSource || "server_sync"
+    }
+  );
+
+  for (const [key, value] of Object.entries(safeIncomingProfile)) {
+    const currentSavedAt = getFieldSavedAt(mergedFieldMeta[key], baseUpdatedAt);
+    const nextMeta = normalizedIncomingMeta[key];
+    const nextSavedAt = getFieldSavedAt(nextMeta, incomingUpdatedAt);
+
+    if (!Object.prototype.hasOwnProperty.call(mergedProfile, key) || nextSavedAt >= currentSavedAt) {
+      mergedProfile[key] = safeJsonClone(value, value);
+      mergedFieldMeta[key] = nextMeta;
+    }
+  }
+
+  return {
+    profile: mergedProfile,
+    fieldMeta: mergedFieldMeta,
+    updatedAt: Math.max(
+      baseUpdatedAt,
+      incomingUpdatedAt,
+      ...Object.values(normalizedIncomingMeta).map((meta) => getFieldSavedAt(meta, incomingUpdatedAt))
+    )
+  };
+}
+
+function reconcilePendingProfilePatch({
+  incomingProfile,
+  incomingFieldMeta,
+  incomingUpdatedAt,
+  pendingPatch,
+  pendingFieldMeta,
+  finalProfile,
+  finalFieldMeta
+}) {
+  const safeIncomingProfile = incomingProfile && typeof incomingProfile === "object"
+    ? incomingProfile
+    : {};
+  const safePendingPatch = pendingPatch && typeof pendingPatch === "object"
+    ? pendingPatch
+    : {};
+  const normalizedIncomingMeta = buildFieldMetaPatch(
+    safeIncomingProfile,
+    incomingFieldMeta,
+    {
+      savedAt: Number(incomingUpdatedAt || 0) || 0,
+      source: "extension"
+    }
+  );
+  const normalizedPendingMeta = buildFieldMetaPatch(
+    safePendingPatch,
+    pendingFieldMeta,
+    {
+      savedAt: 0,
+      source: "server_sync"
+    }
+  );
+  const remainingPatch = {};
+  const remainingFieldMeta = {};
+
+  for (const [key, pendingValue] of Object.entries(safePendingPatch)) {
+    const pendingMeta = normalizedPendingMeta[key];
+    const pendingSavedAt = getFieldSavedAt(pendingMeta, 0);
+    const incomingHasPending = Object.prototype.hasOwnProperty.call(safeIncomingProfile, key) &&
+      valuesEqualForSync(safeIncomingProfile[key], pendingValue) &&
+      getFieldSavedAt(normalizedIncomingMeta[key], incomingUpdatedAt) >= pendingSavedAt;
+
+    if (incomingHasPending) {
+      continue;
+    }
+
+    const finalHasPending = Object.prototype.hasOwnProperty.call(finalProfile || {}, key) &&
+      valuesEqualForSync(finalProfile[key], pendingValue) &&
+      getFieldSavedAt(finalFieldMeta?.[key], 0) === pendingSavedAt;
+
+    if (finalHasPending) {
+      remainingPatch[key] = pendingValue;
+      remainingFieldMeta[key] = pendingMeta;
+    }
+  }
+
+  return {
+    patch: remainingPatch,
+    fieldMeta: remainingFieldMeta
+  };
+}
+
+function valuesEqualForSync(left, right) {
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+  }
+  if (
+    left && typeof left === "object" ||
+    right && typeof right === "object"
+  ) {
+    return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+  }
+  return left === right;
+}
+
+function profileIncludesPatch(profile, patch) {
+  const safeProfile = profile && typeof profile === "object" ? profile : {};
+  const safePatch = patch && typeof patch === "object" ? patch : {};
+  for (const [key, value] of Object.entries(safePatch)) {
+    if (!valuesEqualForSync(safeProfile[key], value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function calculateApplicationStats(jobs = []) {
+  const safeJobs = Array.isArray(jobs) ? jobs : [];
+  const totalFieldsFilled = safeJobs.reduce((sum, job) => {
+    return sum + (Number(job?.fieldsFilledCount || 0) || 0);
+  }, 0);
+  const hoursSaved = Math.round(((totalFieldsFilled * 15) / 3600) * 10) / 10;
+  const totalApplied = safeJobs.length;
+
+  if (totalApplied === 0) {
+    return {
+      totalApplied: 0,
+      thisWeek: 0,
+      interviewing: 0,
+      responseRate: 0,
+      totalFieldsFilled: 0,
+      hoursSaved: 0
+    };
+  }
+
+  const now = Date.now();
+  const weekMs = 7 * 24 * 60 * 60 * 1000;
+  const thisWeek = safeJobs.filter((job) => now - Number(job?.appliedAt || 0) <= weekMs).length;
+  const interviewing = safeJobs.filter((job) => {
+    return ["interviewing", "offer"].includes(String(job?.status || ""));
+  }).length;
+  const responded = safeJobs.filter((job) => {
+    return ["interviewing", "offer", "rejected"].includes(String(job?.status || ""));
+  }).length;
+  const responseRate = totalApplied > 0
+    ? Math.round((responded / totalApplied) * 100)
+    : 0;
+
+  return {
+    totalApplied,
+    thisWeek,
+    interviewing,
+    responseRate,
+    totalFieldsFilled,
+    hoursSaved
+  };
+}
+
+function normalizeJobsSnapshot(source) {
+  const jobs = Array.isArray(source?.jobs)
+    ? safeJsonClone(source.jobs, [])
+    : [];
+  const stats = source?.stats && typeof source.stats === "object"
+    ? {
+        ...calculateApplicationStats(jobs),
+        ...safeJsonClone(source.stats, {})
+      }
+    : calculateApplicationStats(jobs);
+
+  return {
+    jobs,
+    stats,
+    syncedAt: Number(source?.syncedAt || source?.updatedAt || 0) || null
+  };
+}
+
+function applyPendingJobUpdatesToSnapshot(session, snapshot) {
+  const pending = Array.isArray(session?.pendingJobUpdates)
+    ? session.pendingJobUpdates
+    : [];
+  if (pending.length === 0) {
+    return snapshot;
+  }
+
+  const byId = new Map(
+    pending.map((item) => [String(item?.id || ""), String(item?.status || "")])
+  );
+
+  const jobs = (snapshot.jobs || []).map((job) => {
+    const pendingStatus = byId.get(String(job?.id || ""));
+    if (!pendingStatus) {
+      return job;
+    }
+    return {
+      ...job,
+      status: pendingStatus
+    };
+  });
+
+  return {
+    jobs,
+    stats: calculateApplicationStats(jobs),
+    syncedAt: snapshot.syncedAt
+  };
+}
+
+function cacheJobsSnapshot(chatId, payload) {
+  const session = sessions.get(chatId) || {};
+  const snapshot = applyPendingJobUpdatesToSnapshot(session, normalizeJobsSnapshot({
+    jobs: payload?.jobs,
+    stats: payload?.stats,
+    syncedAt: payload?.syncedAt || Date.now()
+  }));
+
+  session.jobsSnapshot = snapshot;
+  session.jobsSyncedAt = snapshot.syncedAt;
+  sessions.set(chatId, session);
+  return snapshot;
+}
+
+function patchCachedJobStatus(chatId, id, status) {
+  const session = sessions.get(chatId) || {};
+  const snapshot = normalizeJobsSnapshot(session.jobsSnapshot || {});
+  const nextJobs = snapshot.jobs.map((job) => {
+    if (String(job?.id || "") !== String(id || "")) {
+      return job;
+    }
+    return {
+      ...job,
+      status
+    };
+  });
+
+  session.jobsSnapshot = {
+    jobs: nextJobs,
+    stats: calculateApplicationStats(nextJobs),
+    syncedAt: Date.now()
+  };
+  session.jobsSyncedAt = session.jobsSnapshot.syncedAt;
+  sessions.set(chatId, session);
+  return session.jobsSnapshot;
+}
+
+async function getJobsSnapshotForDashboard(chatId, options = {}) {
+  const refresh = options.refresh !== false;
+  const session = sessions.get(chatId) || {};
+
+  if (refresh && isWsOpen(session.ws)) {
+    const live = await requestJobsFromExtension(chatId);
+    if (live && typeof live === "object") {
+      return cacheJobsSnapshot(chatId, live);
+    }
+  }
+
+  return applyPendingJobUpdatesToSnapshot(
+    session,
+    normalizeJobsSnapshot(session.jobsSnapshot || {})
+  );
+}
+
+function buildResumeStatus(resume) {
+  if (!resume?.docxPath) {
+    return {
+      hasResume: false,
+      originalName: "",
+      uploadedAt: null,
+      parsedSummary: "No resume uploaded yet.",
+      parsed: null
+    };
+  }
+
+  return {
+    hasResume: true,
+    originalName: String(resume.originalName || "Resume"),
+    uploadedAt: Number(resume.uploadedAt || 0) || null,
+    parsedSummary: parsedSummary(resume.parsed),
+    parsed: safeJsonClone(resume.parsed, null)
+  };
+}
+
+function buildDashboardConnections(chatId, session) {
+  return {
+    telegram: Boolean(chatId),
+    extension: isWsOpen(session?.ws),
+    gmail: Boolean(getGoogleTokens(chatId)),
+    resume: Boolean(session?.resume?.docxPath)
+  };
+}
+
+function getDashboardProfilePayload(chatId) {
+  const session = sessions.get(chatId) || {};
+  const profile = session.profile && typeof session.profile === "object"
+    ? safeJsonClone(session.profile, {})
+    : {};
+  const fieldMeta = session.profileFieldMeta && typeof session.profileFieldMeta === "object"
+    ? safeJsonClone(session.profileFieldMeta, {})
+    : {};
+  const strength = calculateProfileStrength(profile);
+  const fullName = [profile.firstName, profile.lastName]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+
+  return {
+    chatId: String(chatId || ""),
+    name: fullName || String(profile.fullName || "").trim() || "Applicant",
+    profile,
+    fieldMeta,
+    strength,
+    resume: buildResumeStatus(session.resume),
+    connections: buildDashboardConnections(chatId, session),
+    sync: {
+      profileUpdatedAt: Number(session.profileUpdatedAt || 0) || null,
+      jobsSyncedAt: Number(session.jobsSyncedAt || 0) || null,
+      extensionSeenAt: Number(session.lastExtensionSeenAt || 0) || null
+    }
+  };
+}
+
+async function processResumeUpload({
+  chatId,
+  filePath,
+  originalName,
+  notifyTelegram = true
+}) {
+  const ext = path.extname(String(originalName || "")).toLowerCase();
+  console.log("[Resume] Upload:", originalName, "for:", chatId);
+
+  try {
+    const docxResult = await convertToDocx(
+      filePath,
+      ext,
+      originalName
+    );
+
+    if (!docxResult.success) {
+      return {
+        ok: false,
+        status: 400,
+        error: docxResult.error
+      };
+    }
+
+    const parsed = await parseResumeContent(docxResult.docxPath);
+
+    if (chatId) {
+      const session = sessions.get(chatId) || {};
+      session.resume = {
+        originalName,
+        docxPath: docxResult.docxPath,
+        textContent: docxResult.text,
+        parsed,
+        uploadedAt: Date.now()
+      };
+      session.resumeUpdatedAt = Date.now();
+      sessions.set(chatId, session);
+
+      if (notifyTelegram) {
+        await bot.sendMessage(
+          chatId,
+          "\u2705 Resume uploaded!\n\n" +
+          `\u{1F4C4} ${originalName}\n` +
+          "Detected sections:\n" +
+          `${parsedSummary(parsed)}\n\n` +
+          "Your resume will be customized for each job you apply to."
+        );
+      }
+    }
+
+    return {
+      ok: true,
+      parsed,
+      parsedSummary: parsedSummary(parsed),
+      resume: buildResumeStatus((sessions.get(chatId) || {}).resume)
+    };
+  } finally {
+    if (filePath && fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  }
 }
 
 async function updateJobStatusInExtension(chatId, id, status, extraPayload = null) {
@@ -2774,44 +3379,72 @@ async function updateProfileField(chatId, key, value) {
   if (!fieldKey) return false;
 
   const session = sessions.get(chatId) || {};
-  session.profile = session.profile && typeof session.profile === "object"
-    ? session.profile
-    : {};
-  session.profile[fieldKey] = value;
+  const savedAt = Date.now();
+  const fieldMetaPatch = buildFieldMetaPatch(
+    { [fieldKey]: value },
+    null,
+    {
+      savedAt,
+      source: "telegram"
+    }
+  );
+  const merged = mergeProfileRecords(
+    session.profile,
+    session.profileFieldMeta,
+    { [fieldKey]: value },
+    fieldMetaPatch,
+    {
+      baseUpdatedAt: Number(session.profileUpdatedAt || 0),
+      incomingUpdatedAt: savedAt,
+      baseSource: "server_sync",
+      incomingSource: "telegram"
+    }
+  );
+  session.profile = merged.profile;
+  session.profileFieldMeta = merged.fieldMeta;
+  session.profileUpdatedAt = Math.max(Number(session.profileUpdatedAt || 0), merged.updatedAt, savedAt);
+  queueProfilePatch(session, {
+    [fieldKey]: value
+  }, fieldMetaPatch);
   sessions.set(chatId, session);
-
-  if (isWsOpen(session.ws)) {
-    sendWs(session.ws, {
-      type: "UPDATE_PROFILE_FIELD",
-      key: fieldKey,
-      value
-    });
-  }
+  flushPendingProfileSync(chatId);
 
   return true;
 }
 
-async function updateProfileBatch(chatId, fields) {
+async function updateProfileBatch(chatId, fields, options = {}) {
   const patch = fields && typeof fields === "object" ? fields : {};
   const entries = Object.entries(patch);
   if (entries.length === 0) return false;
 
   const session = sessions.get(chatId) || {};
-  session.profile = session.profile && typeof session.profile === "object"
-    ? session.profile
-    : {};
-
-  for (const [k, v] of entries) {
-    session.profile[k] = v;
-  }
+  const savedAt = Date.now();
+  const fieldMetaPatch = buildFieldMetaPatch(
+    patch,
+    options.fieldMeta,
+    {
+      savedAt,
+      source: String(options.source || "telegram").trim() || "telegram"
+    }
+  );
+  const merged = mergeProfileRecords(
+    session.profile,
+    session.profileFieldMeta,
+    patch,
+    fieldMetaPatch,
+    {
+      baseUpdatedAt: Number(session.profileUpdatedAt || 0),
+      incomingUpdatedAt: savedAt,
+      baseSource: "server_sync",
+      incomingSource: String(options.source || "telegram").trim() || "telegram"
+    }
+  );
+  session.profile = merged.profile;
+  session.profileFieldMeta = merged.fieldMeta;
+  session.profileUpdatedAt = Math.max(Number(session.profileUpdatedAt || 0), merged.updatedAt, savedAt);
+  queueProfilePatch(session, patch, fieldMetaPatch);
   sessions.set(chatId, session);
-
-  if (isWsOpen(session.ws)) {
-    sendWs(session.ws, {
-      type: "UPDATE_PROFILE_BATCH",
-      fields: patch
-    });
-  }
+  flushPendingProfileSync(chatId);
 
   return true;
 }
@@ -4716,7 +5349,21 @@ function cleanupExpiredCodes() {
   }
 }
 
-setInterval(cleanupExpiredCodes, 60 * 1000);
+function cleanupExpiredAuthTokens() {
+  const now = Date.now();
+  for (const [token, entry] of authTokens.entries()) {
+    if (!entry || now > Number(entry.expiresAt || 0)) {
+      authTokens.delete(token);
+    }
+  }
+}
+
+const runtimeCleanupInterval = setInterval(() => {
+  cleanupExpiredCodes();
+  cleanupExpiredAuthTokens();
+}, 60 * 1000);
+
+runtimeCleanupInterval.unref?.();
 
 bot.onText(/\/start/, async (msg) => {
   const chatId = String(msg.chat.id);
@@ -4762,7 +5409,7 @@ bot.onText(/\/code/, async (msg) => {
     `${session.pairCode}\n\n` +
     "Go to your dashboard and\n" +
     "enter this code to sign in.\n\n" +
-    "Code is valid until bot restarts."
+    "Code stays valid until you regenerate it."
   );
 });
 
@@ -4786,14 +5433,85 @@ wss.on("connection", (ws) => {
           pairingCodes.delete(code);
 
           const prev = sessions.get(sessionChatId) || {};
-          sessions.set(sessionChatId, {
+          const incomingProfile = msg.profile && typeof msg.profile === "object"
+            ? msg.profile
+            : {};
+          const incomingUpdatedAt = parseSyncTimestamp(msg.profileUpdatedAt);
+          const incomingFieldMeta = msg.fieldMeta && typeof msg.fieldMeta === "object"
+            ? msg.fieldMeta
+            : {};
+          const pendingProfilePatch = prev.pendingProfilePatch && typeof prev.pendingProfilePatch === "object"
+            ? prev.pendingProfilePatch
+            : {};
+          const pendingProfileFieldMeta = prev.pendingProfileFieldMeta && typeof prev.pendingProfileFieldMeta === "object"
+            ? prev.pendingProfileFieldMeta
+            : {};
+          const mergedIncoming = mergeProfileRecords(
+            prev.profile,
+            prev.profileFieldMeta,
+            incomingProfile,
+            incomingFieldMeta,
+            {
+              baseUpdatedAt: Number(prev.profileUpdatedAt || 0),
+              incomingUpdatedAt,
+              baseSource: "server_sync",
+              incomingSource: "extension"
+            }
+          );
+          const mergedProfile = mergeProfileRecords(
+            mergedIncoming.profile,
+            mergedIncoming.fieldMeta,
+            pendingProfilePatch,
+            pendingProfileFieldMeta,
+            {
+              baseUpdatedAt: mergedIncoming.updatedAt,
+              incomingUpdatedAt: Math.max(
+                ...Object.values(buildFieldMetaPatch(pendingProfilePatch, pendingProfileFieldMeta, {
+                  savedAt: Number(prev.profileUpdatedAt || 0),
+                  source: "server_sync"
+                })).map((meta) => getFieldSavedAt(meta, 0)),
+                0
+              ),
+              baseSource: "server_sync",
+              incomingSource: "server_sync"
+            }
+          );
+          const remainingPending = reconcilePendingProfilePatch({
+            incomingProfile,
+            incomingFieldMeta,
+            incomingUpdatedAt,
+            pendingPatch: pendingProfilePatch,
+            pendingFieldMeta: pendingProfileFieldMeta,
+            finalProfile: mergedProfile.profile,
+            finalFieldMeta: mergedProfile.fieldMeta
+          });
+          const nextSession = {
             ...prev,
             ws,
-            profile: msg.profile || prev.profile || {},
-            connectedAt: new Date().toISOString()
-          });
+            profile: mergedProfile.profile,
+            profileFieldMeta: mergedProfile.fieldMeta,
+            connectedAt: new Date().toISOString(),
+            lastExtensionSeenAt: Date.now(),
+            profileUpdatedAt: Math.max(
+              Number(prev.profileUpdatedAt || 0),
+              incomingUpdatedAt || 0,
+              mergedIncoming.updatedAt,
+              mergedProfile.updatedAt,
+              Date.now()
+            )
+          };
+          if (Object.keys(remainingPending.patch).length > 0) {
+            nextSession.pendingProfilePatch = remainingPending.patch;
+            nextSession.pendingProfileFieldMeta = remainingPending.fieldMeta;
+          } else {
+            delete nextSession.pendingProfilePatch;
+            delete nextSession.pendingProfileFieldMeta;
+          }
+          sessions.set(sessionChatId, nextSession);
 
           sendWs(ws, { type: "PAIRED", chatId: sessionChatId });
+          flushPendingProfileSync(sessionChatId);
+          flushPendingJobSync(sessionChatId);
 
           await bot.sendMessage(
             sessionChatId,
@@ -4816,8 +5534,15 @@ wss.on("connection", (ws) => {
           if (chatId) {
             sessionChatId = String(chatId);
             const prev = sessions.get(sessionChatId) || {};
-            sessions.set(sessionChatId, { ...prev, ws });
+            sessions.set(sessionChatId, {
+              ...prev,
+              ws,
+              connectedAt: new Date().toISOString(),
+              lastExtensionSeenAt: Date.now()
+            });
             ws.send(JSON.stringify({ type: "RECONNECTED" }));
+            flushPendingProfileSync(sessionChatId);
+            flushPendingJobSync(sessionChatId);
             console.log("[Reconnect]", sessionChatId);
             setupTrackingSchedules(sessionChatId);
           }
@@ -4838,6 +5563,7 @@ wss.on("connection", (ws) => {
           session.currentSnapshot = snapshot;
           session.currentCompany = snapshot.company || session.currentCompany || "";
           session.ws = ws;
+          session.lastExtensionSeenAt = Date.now();
           sessions.set(sessionChatId, session);
 
           console.log("[Snapshot] Received", snapshot?.fields?.length || 0, "fields");
@@ -5074,13 +5800,85 @@ wss.on("connection", (ws) => {
         case "PROFILE_SYNC": {
           if (!sessionChatId) return;
           const session = sessions.get(sessionChatId) || {};
-          session.profile = msg.profile || {};
+          const incomingProfile = msg.profile && typeof msg.profile === "object"
+            ? msg.profile
+            : {};
+          const incomingUpdatedAt = parseSyncTimestamp(msg.profileUpdatedAt);
+          const incomingFieldMeta = msg.fieldMeta && typeof msg.fieldMeta === "object"
+            ? msg.fieldMeta
+            : {};
+          const pendingPatch = session.pendingProfilePatch && typeof session.pendingProfilePatch === "object"
+            ? session.pendingProfilePatch
+            : {};
+          const pendingFieldMeta = session.pendingProfileFieldMeta && typeof session.pendingProfileFieldMeta === "object"
+            ? session.pendingProfileFieldMeta
+            : {};
+          const mergedIncoming = mergeProfileRecords(
+            session.profile,
+            session.profileFieldMeta,
+            incomingProfile,
+            incomingFieldMeta,
+            {
+              baseUpdatedAt: Number(session.profileUpdatedAt || 0),
+              incomingUpdatedAt,
+              baseSource: "server_sync",
+              incomingSource: "extension"
+            }
+          );
+          const mergedProfile = mergeProfileRecords(
+            mergedIncoming.profile,
+            mergedIncoming.fieldMeta,
+            pendingPatch,
+            pendingFieldMeta,
+            {
+              baseUpdatedAt: mergedIncoming.updatedAt,
+              incomingUpdatedAt: Math.max(
+                ...Object.values(buildFieldMetaPatch(pendingPatch, pendingFieldMeta, {
+                  savedAt: Number(session.profileUpdatedAt || 0),
+                  source: "server_sync"
+                })).map((meta) => getFieldSavedAt(meta, 0)),
+                0
+              ),
+              baseSource: "server_sync",
+              incomingSource: "server_sync"
+            }
+          );
+          const remainingPending = reconcilePendingProfilePatch({
+            incomingProfile,
+            incomingFieldMeta,
+            incomingUpdatedAt,
+            pendingPatch,
+            pendingFieldMeta,
+            finalProfile: mergedProfile.profile,
+            finalFieldMeta: mergedProfile.fieldMeta
+          });
+
+          session.profile = mergedProfile.profile;
+          session.profileFieldMeta = mergedProfile.fieldMeta;
+          session.profileUpdatedAt = Math.max(
+            Number(session.profileUpdatedAt || 0),
+            incomingUpdatedAt || 0,
+            mergedIncoming.updatedAt,
+            mergedProfile.updatedAt,
+            Date.now()
+          );
+          if (Object.keys(remainingPending.patch).length > 0) {
+            session.pendingProfilePatch = remainingPending.patch;
+            session.pendingProfileFieldMeta = remainingPending.fieldMeta;
+          } else {
+            delete session.pendingProfilePatch;
+            delete session.pendingProfileFieldMeta;
+          }
           sessions.set(sessionChatId, session);
+          if (Object.keys(remainingPending.patch).length > 0) {
+            flushPendingProfileSync(sessionChatId);
+          }
           break;
         }
 
         case "JOBS_DATA": {
           if (!sessionChatId) break;
+          cacheJobsSnapshot(sessionChatId, msg.payload || {});
           const session = sessions.get(sessionChatId) || {};
           if (typeof session.pendingJobsRequest === "function") {
             session.pendingJobsRequest(msg.payload);
@@ -5092,6 +5890,13 @@ wss.on("connection", (ws) => {
 
         case "JOB_STATUS_UPDATED": {
           if (!sessionChatId) break;
+          if (msg?.payload?.id && msg?.payload?.status) {
+            patchCachedJobStatus(
+              sessionChatId,
+              msg.payload.id,
+              msg.payload.status
+            );
+          }
           const session = sessions.get(sessionChatId) || {};
           if (typeof session.pendingStatusUpdate === "function") {
             session.pendingStatusUpdate(msg.payload);
@@ -5854,9 +6659,10 @@ bot.on("document", async (msg) => {
   try {
     const fileInfo = await bot.getFile(doc.file_id);
     const fileUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${fileInfo.file_path}`;
-    const tempPath = path.join(
-      os.tmpdir(),
-      `resume_upload_${Date.now()}${ext}`
+    const tempPath = buildStoredFilePath(
+      SERVER_UPLOAD_DIR,
+      "resume_upload",
+      ext
     );
 
     const response = await fetch(fileUrl);
@@ -7287,6 +8093,165 @@ app.post("/api/auth/verify", async (req, res) => {
   });
 });
 
+app.get("/api/dashboard/overview", requireDashboardAuth, async (req, res) => {
+  const profileData = getDashboardProfilePayload(req.chatId);
+  const jobsSnapshot = await getJobsSnapshotForDashboard(req.chatId);
+
+  res.json({
+    user: {
+      chatId: profileData.chatId,
+      name: profileData.name,
+      email: String(profileData.profile?.email || "")
+    },
+    stats: jobsSnapshot.stats,
+    recentApplications: jobsSnapshot.jobs.slice(0, 5),
+    profileStrength: profileData.strength,
+    connections: profileData.connections,
+    resume: profileData.resume,
+    sync: {
+      ...profileData.sync,
+      jobsSyncedAt: jobsSnapshot.syncedAt
+    }
+  });
+});
+
+app.get("/api/dashboard/applications", requireDashboardAuth, async (req, res) => {
+  const jobsSnapshot = await getJobsSnapshotForDashboard(req.chatId);
+  const session = sessions.get(req.chatId) || {};
+
+  res.json({
+    jobs: jobsSnapshot.jobs,
+    stats: jobsSnapshot.stats,
+    syncedAt: jobsSnapshot.syncedAt,
+    extensionConnected: isWsOpen(session.ws)
+  });
+});
+
+app.patch("/api/dashboard/applications/:id", requireDashboardAuth, async (req, res) => {
+  const id = String(req.params?.id || "").trim();
+  const status = String(req.body?.status || "").trim();
+
+  if (!id || !status) {
+    return res.status(400).json({
+      error: "Application id and status are required"
+    });
+  }
+
+  const session = sessions.get(req.chatId) || {};
+  if (!isWsOpen(session.ws)) {
+    queueJobStatusUpdate(session, { id, status });
+    sessions.set(req.chatId, session);
+    const jobsSnapshot = patchCachedJobStatus(req.chatId, id, status);
+    return res.json({
+      ok: true,
+      queued: true,
+      jobs: jobsSnapshot.jobs,
+      stats: jobsSnapshot.stats,
+      syncedAt: jobsSnapshot.syncedAt,
+      message: "Extension is offline. Status change queued and will sync on reconnect."
+    });
+  }
+
+  const result = await updateJobStatusInExtension(req.chatId, id, status);
+  if (!result?.ok) {
+    return res.status(500).json({
+      error: "Could not update application status"
+    });
+  }
+
+  const jobsSnapshot = await getJobsSnapshotForDashboard(req.chatId);
+  res.json({
+    ok: true,
+    queued: false,
+    jobs: jobsSnapshot.jobs,
+    stats: jobsSnapshot.stats,
+    syncedAt: jobsSnapshot.syncedAt
+  });
+});
+
+app.get("/api/dashboard/profile", requireDashboardAuth, async (req, res) => {
+  res.json(getDashboardProfilePayload(req.chatId));
+});
+
+app.put("/api/dashboard/profile", requireDashboardAuth, async (req, res) => {
+  const patch = req.body?.profile && typeof req.body.profile === "object"
+    ? req.body.profile
+    : req.body;
+
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    return res.status(400).json({
+      error: "Profile payload must be an object"
+    });
+  }
+
+  await updateProfileBatch(req.chatId, patch, {
+    source: "dashboard"
+  });
+  res.json(getDashboardProfilePayload(req.chatId));
+});
+
+app.get("/api/dashboard/resume", requireDashboardAuth, async (req, res) => {
+  const session = sessions.get(req.chatId) || {};
+  res.json({
+    resume: buildResumeStatus(session.resume),
+    extensionConnected: isWsOpen(session.ws)
+  });
+});
+
+app.post("/api/dashboard/resume", requireDashboardAuth, upload.single("resume"), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({
+        error: "No file uploaded"
+      });
+    }
+
+    const result = await processResumeUpload({
+      chatId: req.chatId,
+      filePath: req.file.path,
+      originalName: req.file.originalname,
+      notifyTelegram: false
+    });
+
+    if (!result.ok) {
+      return res.status(result.status || 400).json({
+        error: result.error || "Could not process resume"
+      });
+    }
+
+    res.json({
+      ok: true,
+      parsedSummary: result.parsedSummary,
+      resume: result.resume
+    });
+  } catch (err) {
+    console.error("[Resume] Dashboard upload error:", err.message);
+    res.status(500).json({
+      error: err.message
+    });
+  }
+});
+
+app.get("/api/dashboard/settings", requireDashboardAuth, async (req, res) => {
+  const session = sessions.get(req.chatId) || {};
+  const jobsSnapshot = normalizeJobsSnapshot(session.jobsSnapshot || {});
+
+  res.json({
+    pairCode: String(session.pairCode || ""),
+    googleAuthUrl: getAuthUrl(req.chatId),
+    connections: {
+      ...buildDashboardConnections(req.chatId, session),
+      dashboard: true
+    },
+    sync: {
+      profileUpdatedAt: Number(session.profileUpdatedAt || 0) || null,
+      resumeUpdatedAt: Number(session.resumeUpdatedAt || 0) || null,
+      googleConnectedAt: Number(session.googleConnectedAt || 0) || null,
+      jobsSyncedAt: jobsSnapshot.syncedAt
+    }
+  });
+});
+
 app.post("/upload-resume", upload.single("resume"), async (req, res) => {
   try {
     if (!req.file) {
@@ -7296,57 +8261,23 @@ app.post("/upload-resume", upload.single("resume"), async (req, res) => {
     }
 
     const chatId = String(req.body?.chatId || "");
-    const filePath = req.file.path;
-    const originalName = req.file.originalname;
-    const ext = path.extname(originalName).toLowerCase();
+    const result = await processResumeUpload({
+      chatId,
+      filePath: req.file.path,
+      originalName: req.file.originalname,
+      notifyTelegram: true
+    });
 
-    console.log("[Resume] Upload:", originalName, "for:", chatId);
-
-    const docxResult = await convertToDocx(
-      filePath,
-      ext,
-      originalName
-    );
-
-    if (!docxResult.success) {
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-      }
-      return res.status(400).json({
-        error: docxResult.error
+    if (!result.ok) {
+      return res.status(result.status || 400).json({
+        error: result.error
       });
-    }
-
-    const parsed = await parseResumeContent(docxResult.docxPath);
-
-    if (chatId) {
-      const session = sessions.get(chatId) || {};
-      session.resume = {
-        originalName,
-        docxPath: docxResult.docxPath,
-        textContent: docxResult.text,
-        parsed,
-        uploadedAt: Date.now()
-      };
-      sessions.set(chatId, session);
-
-      await bot.sendMessage(
-        chatId,
-        "\u2705 Resume uploaded!\n\n" +
-        `\u{1F4C4} ${originalName}\n` +
-        "Detected sections:\n" +
-        `${parsedSummary(parsed)}\n\n` +
-        "Your resume will be customized for each job you apply to."
-      );
-    }
-
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
     }
 
     res.json({
       success: true,
-      parsed: parsedSummary(parsed)
+      parsed: result.parsedSummary,
+      resume: result.resume
     });
   } catch (err) {
     console.error("[Resume] Upload error:", err.message);
@@ -7482,6 +8413,43 @@ app.get('/', (req, res) => {
 
 app.get('/ping', (req, res) => {
   res.json({ ok: true });
+});
+
+let shuttingDown = false;
+
+function flushRuntimeStateAndExit(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  try {
+    runtimeStatePersistence.flush();
+  } catch (err) {
+    console.error('[StateStore] Flush failed:', err.message);
+  }
+
+  if (signal) {
+    process.exit(0);
+  }
+}
+
+process.on('beforeExit', () => {
+  flushRuntimeStateAndExit();
+});
+
+process.on('exit', () => {
+  flushRuntimeStateAndExit();
+});
+
+process.on('SIGINT', () => {
+  flushRuntimeStateAndExit('SIGINT');
+});
+
+process.on('SIGTERM', () => {
+  flushRuntimeStateAndExit('SIGTERM');
+});
+
+process.on('SIGUSR2', () => {
+  flushRuntimeStateAndExit('SIGUSR2');
 });
 
 server.listen(PORT, '0.0.0.0', () => {

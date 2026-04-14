@@ -1,4 +1,4 @@
-import { parseResumeText, extractTextFromPDF } from "../../shared/resumeParser.js";
+﻿import { parseResumeText, extractTextFromPDF } from "../../shared/resumeParser.js";
 import { enhanceResumeWithAI, testAIConnection } from "../../shared/aiClient.js";
 import { calculateProfileStrength } from "../../shared/profileStrength.js";
 import { getEncouragement } from "../../shared/encouragement.js";
@@ -17,7 +17,9 @@ const state = {
   draftEducation: {},
   draftExperience: {},
   inputMode: "normal",
-  onboardingMarked: false
+  onboardingMarked: false,
+  questionHistory: [],
+  pendingPrefill: ""
 };
 
 function byId(...ids) {
@@ -36,19 +38,50 @@ const el = {
   messages: byId("messages", "obMessages"),
   typing: byId("typing", "obTyping"),
   chips: byId("chips", "obChips"),
-  inputRow: byId("obInputRow"),
+  inputRow: byId("qaInputArea", "obInputRow"),
   fileInput: byId("fileInput", "obFileInput"),
   textInput: byId("textInput", "obTextInput"),
   send: byId("btnSend", "obSend"),
   final: byId("finalActions", "obFinal"),
-  openDashboard: byId("btnDashboard", "obOpenDashboard"),
-  finish: byId("btnFinish", "obFinish")
+  openDashboard: byId("btnOpenDashboard", "btnDashboard", "obOpenDashboard"),
+  finish: byId("btnStartApplying", "btnFinish", "obFinish"),
+  qaNavRow: byId("qaNavRow"),
+  qaBackBtn: byId("qaBackBtn"),
+  qaSkipBtn: byId("qaSkipBtn")
 };
 
 function setProgress(pct) {
   const clamped = Math.max(0, Math.min(100, Math.round(pct)));
   state.progressPct = clamped;
   if (el.progressLine) el.progressLine.style.width = `${clamped}%`;
+}
+
+function setUploadProgress(stage, pct) {
+  const wrap = document.getElementById("resumeProgress");
+  const fill = document.getElementById("uploadProgressFill");
+  const label = document.getElementById("uploadStageLabel");
+  const pctEl = document.getElementById("uploadStagePct");
+
+  if (!wrap) return;
+  wrap.style.display = "block";
+
+  const stages = {
+    reading: "📄 Reading file...",
+    extracting: "🔍 Extracting content...",
+    parsing: "🧠 Parsing resume...",
+    enhancing: "🤖 AI enhancement...",
+    saving: "💾 Saving profile...",
+    done: "✅ Resume processed!"
+  };
+
+  if (label) label.textContent = stages[stage] || stage;
+  if (fill) fill.style.width = `${Math.max(0, Math.min(100, Number(pct) || 0))}%`;
+  if (pctEl) pctEl.textContent = `${Math.max(0, Math.min(100, Number(pct) || 0))}%`;
+}
+
+function hideUploadProgress() {
+  const wrap = document.getElementById("resumeProgress");
+  if (wrap) wrap.style.display = "none";
 }
 
 function addBubble(text, who = "bot") {
@@ -117,6 +150,115 @@ function scrollToBottom() {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function validateEmail(val) {
+  if (!val || !val.trim()) {
+    return { ok: false, msg: "Please enter your email." };
+  }
+  const pattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!pattern.test(val.trim())) {
+    return { ok: false, msg: "Try: name@example.com" };
+  }
+  return { ok: true };
+}
+
+function validatePhone(val) {
+  if (!val || !val.trim()) {
+    return { ok: true };
+  }
+  const digits = val.replace(/[^0-9]/g, "");
+  if (digits.length < 7 || digits.length > 15) {
+    return { ok: false, msg: "Enter a valid phone number." };
+  }
+  return { ok: true };
+}
+
+function validateYear(val) {
+  if (!val || !val.trim()) {
+    return { ok: false, msg: "Please enter a year." };
+  }
+  const yr = parseInt(val.trim(), 10);
+  const now = new Date().getFullYear();
+  if (isNaN(yr) || yr < 1950 || yr > now + 1) {
+    return { ok: false, msg: `Enter a year between 1950 and ${now}.` };
+  }
+  return { ok: true };
+}
+
+function validateSalary(val) {
+  if (!val || !val.trim()) {
+    return { ok: false, msg: "Please enter a salary." };
+  }
+  const input = String(val).trim();
+  if (/competitive|negotiable|open/i.test(input)) {
+    return { ok: true, normalized: input };
+  }
+  if (/^\$?\s*\d+(?:\.\d+)?k\+?$/i.test(input)) {
+    const amount = parseFloat(input.replace(/[$,\s+k+]/gi, ""));
+    return { ok: true, normalized: String(Math.round(amount * 1000)) };
+  }
+  if (/^\$?\s*\d+(?:\.\d+)?k?\s*-\s*\$?\s*\d+(?:\.\d+)?k?\+?$/i.test(input)) {
+    return { ok: true, normalized: input };
+  }
+  const cleaned = input.replace(/[$,\s]/g, "").toLowerCase();
+  const num = cleaned.endsWith("k")
+    ? parseFloat(cleaned) * 1000
+    : parseFloat(cleaned);
+  if (isNaN(num) || num <= 0) {
+    return { ok: false, msg: "Enter a number like 120000 or 120k." };
+  }
+  return { ok: true, normalized: String(Math.round(num)) };
+}
+
+function showValidationError(msg) {
+  let errEl = document.getElementById("qaValidationError");
+  if (!errEl) {
+    errEl = document.createElement("p");
+    errEl.id = "qaValidationError";
+    errEl.className = "qa-error";
+    const inputArea = document.getElementById("qaInputArea")
+      || document.querySelector(".qa-input-wrap")
+      || el.inputRow;
+    if (inputArea && inputArea.parentNode) {
+      inputArea.parentNode.insertBefore(errEl, inputArea.nextSibling);
+    }
+  }
+
+  errEl.textContent = msg;
+  errEl.style.display = "block";
+  errEl.classList.remove("shake");
+  void errEl.offsetWidth;
+  errEl.classList.add("shake");
+}
+
+function clearValidationError() {
+  const errEl = document.getElementById("qaValidationError");
+  if (errEl) {
+    errEl.style.display = "none";
+    errEl.textContent = "";
+  }
+}
+
+function validateQuestionAnswer(questionKey, answer) {
+  if (questionKey === "email") return validateEmail(answer);
+  if (questionKey === "phone" || questionKey === "alternatePhone") return validatePhone(answer);
+  if (questionKey === "eduYear" || questionKey === "graduationYear") return validateYear(answer);
+  if (questionKey === "desiredSalary" || questionKey === "salaryMin" || questionKey === "salaryMax") {
+    return validateSalary(answer);
+  }
+  return { ok: true };
+}
+
+function updateQaNavVisibility() {
+  if (!el.qaNavRow) return;
+  const inQAPhase = state.qIndex >= 0
+    && state.qIndex < state.questionQueue.length
+    && !state.completed;
+  el.qaNavRow.style.display = inQAPhase ? "flex" : "none";
+  if (el.qaBackBtn) {
+    el.qaBackBtn.style.display = state.questionHistory.length > 0 ? "block" : "none";
+  }
+}
 
 function hasEducation() {
   return Array.isArray(state.profilePatch.education) && state.profilePatch.education.length >= 1;
@@ -381,6 +523,7 @@ function showPasteComposer() {
 }
 
 async function processResume(text, sourceFileName = "") {
+  setUploadProgress("parsing", 55);
   let parsed = parseResumeText(text || "");
   if (!parsed.firstName || !parsed.lastName) {
     const inferred = inferNameFromFileName(sourceFileName);
@@ -393,6 +536,7 @@ async function processResume(text, sourceFileName = "") {
     }
   }
   if (state.settings.aiProvider && state.settings.aiProvider !== "none" && state.settings.apiKey) {
+    setUploadProgress("enhancing", 75);
     try {
       const enhanced = await enhanceResumeWithAI(text, state.settings);
       if (enhanced && typeof enhanced === "object") parsed = { ...parsed, ...enhanced };
@@ -403,7 +547,10 @@ async function processResume(text, sourceFileName = "") {
 
   state.resumeParsed = parsed;
   const patch = profilePatchFromParsed(parsed);
+  setUploadProgress("saving", 90);
   await saveProfilePatch(patch);
+  setUploadProgress("done", 100);
+  setTimeout(hideUploadProgress, 1500);
 
   await botSay(getEncouragement("onboarding_resume_success"));
   const bullets = showExtractedSummary(parsed);
@@ -491,6 +638,8 @@ async function startApiKeyPhase() {
 async function startResumePhase() {
   setProgress(30);
   state.inputMode = "normal";
+  hideUploadProgress();
+  if (el.qaNavRow) el.qaNavRow.style.display = "none";
   await botSay(
     "Now let's get to know you! \uD83D\uDCC4\n\n" +
     "Drop your resume here and I'll extract\n" +
@@ -519,6 +668,7 @@ async function startResumePhase() {
         value: "skip",
         onClick: async () => {
           userSay("Skip resume for now");
+          hideUploadProgress();
           await botSay(
             "No worries. I'll learn about you as we go.\n" +
             "Every answer you give me I remember forever \uD83D\uDCC8"
@@ -572,13 +722,22 @@ function buildQuestionQueue(profilePatch = state.profilePatch, savedFilledKeys =
   }
 
   if (!hasEmail) {
-    pushQuestion({ key: "email", prompt: "What is your email address?", text: true, placeholder: "name@email.com" });
+    pushQuestion({
+      key: "email",
+      prompt: "📧 Email address\nUsed to fill contact fields\non every application.",
+      text: true,
+      placeholder: "name@example.com"
+    });
   }
 
   if (!isFilled(patch.workAuthUS)) {
     pushQuestion({
       key: "workAuthUS",
-      prompt: "Are you authorized to work in the US? \uD83C\uDDFA\uD83C\uDDF8",
+      prompt:
+        "🇺🇸 Work Authorization\n" +
+        "Are you authorized to work\n" +
+        "in the United States?\n" +
+        "Required on most applications.",
       chips: [
         { label: "Yes, I'm a citizen/PR", value: "citizen" },
         { label: "Yes, with visa", value: "visa" },
@@ -613,7 +772,11 @@ function buildQuestionQueue(profilePatch = state.profilePatch, savedFilledKeys =
   if (!isFilled(patch.desiredSalary)) {
     pushQuestion({
       key: "desiredSalary",
-      prompt: "What salary range are you targeting? \uD83D\uDCB0",
+      prompt:
+        "💰 Salary Expectation\n" +
+        "What base salary are you\n" +
+        "targeting?\n" +
+        "Example: 120000 or 120k",
       chips: [
         { label: "$60-80k", value: "$60-80k" },
         { label: "$80-100k", value: "$80-100k" },
@@ -629,7 +792,11 @@ function buildQuestionQueue(profilePatch = state.profilePatch, savedFilledKeys =
   if (!isFilled(patch.workModePreference)) {
     pushQuestion({
       key: "workModePreference",
-      prompt: "Remote, hybrid or onsite? \uD83C\uDFE0",
+      prompt:
+        "🏠 Work Location\n" +
+        "What's your preference?\n" +
+        "This fills work mode fields\n" +
+        "automatically.",
       chips: [
         { label: "Remote \uD83C\uDFE0", value: "remote" },
         { label: "Hybrid \uD83D\uDD04", value: "hybrid" },
@@ -643,7 +810,10 @@ function buildQuestionQueue(profilePatch = state.profilePatch, savedFilledKeys =
   if (!isFilled(patch.relocate)) {
     pushQuestion({
       key: "relocate",
-      prompt: "Open to relocating for the right role? \uD83D\uDCCD",
+      prompt:
+        "📍 Relocation\n" +
+        "Are you open to relocating\n" +
+        "for the right opportunity?",
       chips: [
         { label: "Yes, open to it", value: "yes" },
         { label: "No, staying put", value: "no" },
@@ -656,7 +826,11 @@ function buildQuestionQueue(profilePatch = state.profilePatch, savedFilledKeys =
   if (!isFilled(patch.availableStartDate)) {
     pushQuestion({
       key: "availableStartDate",
-      prompt: "When could you start? \u23F0",
+      prompt:
+        "⏰ Start Date\n" +
+        "When could you start a new role?\n" +
+        "Example: Immediately, 2 weeks,\n" +
+        "1 month, 3 months",
       chips: [
         { label: "Right away", value: "Right away" },
         { label: "2 weeks", value: "2 weeks" },
@@ -671,8 +845,11 @@ function buildQuestionQueue(profilePatch = state.profilePatch, savedFilledKeys =
     pushQuestion({
       key: "eeoChoice",
       prompt:
-        "Forms often ask about gender and race for compliance reporting.\n" +
-        "Completely your choice. Want to set preferences now?",
+        "👥 Diversity Questions\n" +
+        "Many forms ask about gender\n" +
+        "and ethnicity for compliance.\n" +
+        "These are always optional.\n" +
+        "How should I handle them?",
       chips: [
         { label: "Yes, set them now", value: "yes" },
         { label: "Always skip these", value: "skip" },
@@ -707,8 +884,12 @@ function buildQuestionQueue(profilePatch = state.profilePatch, savedFilledKeys =
   if (!hasSkillsEntries) {
     pushQuestion({
       key: "skills",
-      prompt: "List your top skills " +
-        "separated by commas \uD83D\uDEE0",
+      prompt:
+        "🛠 Your Skills\n" +
+        "List your top technical skills,\n" +
+        "separated by commas.\n" +
+        "Example: Python, React, AWS,\n" +
+        "PostgreSQL, Docker",
       text: true,
       placeholder: "Python, SQL, React"
     });
@@ -717,6 +898,9 @@ function buildQuestionQueue(profilePatch = state.profilePatch, savedFilledKeys =
 
 async function startQAPhase() {
   setProgress(55);
+  state.questionHistory = [];
+  state.pendingPrefill = "";
+  updateQaNavVisibility();
   let filledKeys = [];
   try {
     const stateRes = await bg("GET_STATE");
@@ -747,19 +931,22 @@ async function startQAPhase() {
   await askNextQuestion();
 }
 
-async function askNextQuestion() {
+async function askNextQuestion(prefillAnswer = "") {
   clearChips();
+  clearValidationError();
   state.awaitingText = false;
   state.currentQuestion = null;
   state.qIndex += 1;
 
   if (state.questionQueue.length === 0 || state.qIndex >= state.questionQueue.length) {
+    updateQaNavVisibility();
     await finishPhase();
     return;
   }
 
   const q = state.questionQueue[state.qIndex];
   state.currentQuestion = q;
+  updateQaNavVisibility();
   await botSay(q.prompt);
 
   const progressBase = 55 + ((state.qIndex / Math.max(1, state.questionQueue.length)) * 30);
@@ -768,6 +955,14 @@ async function askNextQuestion() {
   if (q.text) {
     state.awaitingText = true;
     el.textInput.placeholder = q.placeholder || "Type your answer...";
+    if (prefillAnswer) {
+      el.textInput.value = prefillAnswer;
+    } else if (state.pendingPrefill) {
+      el.textInput.value = state.pendingPrefill;
+      state.pendingPrefill = "";
+    } else {
+      el.textInput.value = "";
+    }
     return;
   }
 
@@ -860,11 +1055,22 @@ async function handleAnswer(value) {
   const q = state.currentQuestion;
   if (!q) return;
 
+  clearValidationError();
+  let answer = typeof value === "string" ? value : String(value ?? "");
+  const validation = validateQuestionAnswer(q.key, answer);
+  if (!validation.ok) {
+    showValidationError(validation.msg);
+    return;
+  }
+  if (validation.normalized) {
+    answer = validation.normalized;
+  }
+
   let patch = null;
   if (q.parse) {
-    patch = await q.parse(value);
+    patch = await q.parse(answer);
   } else {
-    patch = await parseTextAnswer(q, value);
+    patch = await parseTextAnswer(q, answer);
   }
 
   if (patch === null) {
@@ -883,13 +1089,100 @@ async function handleAnswer(value) {
     }
   }
 
+  state.questionHistory.push({
+    id: q.key,
+    index: state.qIndex,
+    answer
+  });
+  updateQaNavVisibility();
+
   await botSay(getEncouragement("onboarding_question_answer"));
   await new Promise((r) => setTimeout(r, 200));
   await askNextQuestion();
 }
 
+async function advanceToNextQuestion(historyAnswer = "") {
+  const q = state.currentQuestion;
+  if (q) {
+    state.questionHistory.push({
+      id: q.key,
+      index: state.qIndex,
+      answer: historyAnswer
+    });
+  }
+  updateQaNavVisibility();
+  await askNextQuestion();
+}
+
+async function skipCurrentQuestion() {
+  if (!state.currentQuestion) return;
+  clearValidationError();
+  await advanceToNextQuestion("");
+}
+
+function backToPreviousQuestion() {
+  if (state.questionHistory.length === 0) return;
+  const prev = state.questionHistory.pop();
+  updateQaNavVisibility();
+  reaskQuestion(prev?.id || "", prev?.answer || "");
+}
+
+function reaskQuestion(questionId, previousAnswer) {
+  let targetIndex = state.questionQueue.findIndex((q) => q?.key === questionId);
+  for (let i = state.questionHistory.length - 1; i >= 0; i--) {
+    const item = state.questionHistory[i];
+    if (item?.id === questionId && Number.isInteger(item.index)) {
+      targetIndex = item.index;
+      break;
+    }
+  }
+  if (targetIndex < 0) return;
+  state.pendingPrefill = previousAnswer || "";
+  state.qIndex = targetIndex - 1;
+  void askNextQuestion(state.pendingPrefill);
+}
+
+function showCompletionError(msg) {
+  const phase = el.final || document.getElementById("finalActions") || document.body;
+  if (!phase) return;
+
+  const existing = document.getElementById("completionError");
+  if (existing) existing.remove();
+
+  const errArea = document.createElement("div");
+  errArea.id = "completionError";
+  errArea.className = "qa-error";
+  errArea.style.display = "block";
+  errArea.style.margin = "10px 16px";
+  errArea.style.padding = "10px 12px";
+  errArea.style.background = "rgba(239, 68, 68, 0.16)";
+  errArea.style.border = "1px solid rgba(239, 68, 68, 0.35)";
+  errArea.style.borderRadius = "10px";
+  errArea.textContent = `⚠️ Setup incomplete. ${msg || "Please try again."}`;
+
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.className = "btn-secondary-fp";
+  retry.style.marginTop = "10px";
+  retry.textContent = "Retry";
+  retry.addEventListener("click", retryFinish);
+  errArea.appendChild(document.createElement("br"));
+  errArea.appendChild(retry);
+
+  phase.appendChild(errArea);
+}
+
+async function retryFinish() {
+  const errArea = document.getElementById("completionError");
+  if (errArea) errArea.remove();
+  const ok = await finishOnboarding();
+  if (ok) {
+    await botSay("✅ Setup saved successfully.", true);
+  }
+}
+
 async function finishOnboarding() {
-  if (state.onboardingMarked) return;
+  if (state.onboardingMarked) return true;
   try {
     let fields = {};
     try {
@@ -921,41 +1214,51 @@ async function finishOnboarding() {
 
     console.log("[FP Onboard] done ✅");
     state.onboardingMarked = true;
+    return true;
   } catch (err) {
-    console.error("[FP Onboard] finish error:", err);
-    await chrome.storage.local.set({ fp_onboarding_done: true });
-    state.onboardingMarked = true;
+    console.error("[Onboarding] Finish error:", err);
+    showCompletionError(err?.message || "Please try again.");
+    return false;
   }
 }
 
 async function finishPhase() {
   setProgress(100);
   state.completed = true;
-  await finishOnboarding();
-  const fields = state.profilePatch || {};
-  const strength = calculateProfileStrength(fields);
+  updateQaNavVisibility();
 
-  await botSay(`${getEncouragement("onboarding_complete")}\n\nHere's what I know about you:`);
+  const finishOk = await finishOnboarding();
+  if (!finishOk) return;
 
-  const required = [
-    "firstName", "lastName", "email", "phone", "locationCity",
-    "locationState", "currentTitle", "currentCompany", "education", "experience"
-  ];
+  const profile = state.profilePatch || {};
+  const fields = profile;
+  const score = calculateProfileStrength(fields)?.score || 0;
+  const bar = "█".repeat(Math.round(score / 10))
+    + "░".repeat(10 - Math.round(score / 10));
 
-  const lines = required.map((key) => {
-    const val = fields[key];
-    if (isFilled(val)) {
-      return `\u2705 ${normalizeFieldLabel(key)}`;
-    }
-    return `\u2728 ${normalizeFieldLabel(key)} \u2014 I'll learn as we go`;
-  });
+  const summaryLines = [];
+  if (profile.currentTitle) summaryLines.push(`💼 ${profile.currentTitle}`);
+  if (profile.workAuthUS || profile.workAuthorization) {
+    summaryLines.push(`🇺🇸 ${profile.workAuthUS || profile.workAuthorization}`);
+  }
+  if (profile.resumeFileName) summaryLines.push("📄 Resume uploaded");
+  const expCount = (profile.workExperience || profile.experience || []).length || 0;
+  if (expCount > 0) summaryLines.push(`📋 ${expCount} work experience entries`);
 
-  await botSay(lines.join("\n"), true);
-  await botSay(
-    `Profile strength: ${strength.score}%\n\n` +
-    "Head to any form on the internet and I'll be right there with you! \uD83D\uDE80\n\n" +
-    "The more we work together the smarter I get. By your 10th application you'll barely need to do anything \uD83D\uDD25"
-  );
+  const completionMsg =
+    `🎉 You're all set, ${profile.firstName || "there"}!\n\n` +
+    `${bar} ${score}%\n\n` +
+    `${summaryLines.join("\n")}\n\n` +
+    "FormPilot will now:\n" +
+    "✅ Fill applications automatically\n" +
+    "✅ Write cover letters\n" +
+    "✅ Track your applications\n" +
+    "✅ Send follow-up emails\n" +
+    "✅ Prep you for interviews\n\n" +
+    "💡 Connect Telegram for mobile:\n" +
+    "t.me/FormPilotAssistBot";
+
+  await botSay(completionMsg);
 
   if (el.final) el.final.style.display = "flex";
 }
@@ -1030,9 +1333,11 @@ async function handleFileChange() {
   if (!file) return;
 
   userSay(`Uploaded ${file.name}`);
+  setUploadProgress("reading", 10);
   const ext = String(file.name || "").split(".").pop()?.toLowerCase() || "";
   try {
     let text = "";
+    setUploadProgress("extracting", 30);
     if (ext === "pdf") {
       text = await extractPDFText(file);
     } else if (ext === "docx" || ext === "doc") {
@@ -1052,10 +1357,12 @@ async function handleFileChange() {
       console.error("[FP Onboard] Resume store failed:", storeErr);
     }
 
+    setUploadProgress("parsing", 55);
     state.inputMode = "normal";
     el.textInput.placeholder = "Type here...";
     await processResume(text, file.name || "");
   } catch (err) {
+    hideUploadProgress();
     console.error("[FP] File parse error:", err);
     await botSay(
       "Hmm, I had trouble reading that file.\n\n" +
@@ -1083,6 +1390,7 @@ async function handleFileChange() {
         label: "Skip resume for now",
         onClick: async () => {
           userSay("Skip resume for now");
+          hideUploadProgress();
           state.inputMode = "normal";
           el.textInput.placeholder = "Type here...";
           await botSay("No problem. I'll ask you a few quick questions instead.");
@@ -1100,7 +1408,7 @@ async function startConversation() {
 }
 
 function wireEvents() {
-  el.start.addEventListener("click", async () => {
+  el.start?.addEventListener("click", async () => {
     const splash = el.splash;
     const chat = el.chat;
     splash.classList.add("fade-out");
@@ -1112,23 +1420,35 @@ function wireEvents() {
     }, 300);
   });
 
-  el.send.addEventListener("click", handleTextSubmit);
-  el.textInput.addEventListener("keydown", (e) => {
+  el.send?.addEventListener("click", handleTextSubmit);
+  el.textInput?.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleTextSubmit();
     }
   });
+  el.textInput?.addEventListener("input", () => {
+    clearValidationError();
+  });
 
-  el.fileInput.addEventListener("change", handleFileChange);
+  el.fileInput?.addEventListener("change", handleFileChange);
 
-  el.openDashboard.addEventListener("click", async () => {
-    await finishOnboarding();
+  el.qaSkipBtn?.addEventListener("click", () => {
+    void skipCurrentQuestion();
+  });
+  el.qaBackBtn?.addEventListener("click", () => {
+    backToPreviousQuestion();
+  });
+
+  el.openDashboard?.addEventListener("click", async () => {
+    const ok = await finishOnboarding();
+    if (!ok) return;
     try { chrome.runtime.openOptionsPage(); } catch {}
   });
 
-  el.finish.addEventListener("click", async () => {
-    await finishOnboarding();
+  el.finish?.addEventListener("click", async () => {
+    const ok = await finishOnboarding();
+    if (!ok) return;
     window.close();
   });
 }
@@ -1141,11 +1461,14 @@ async function boot() {
   wireEvents();
   await loadState();
   setProgress(0);
+  hideUploadProgress();
+  updateQaNavVisibility();
   if (el.chat) el.chat.style.display = "none";
   if (el.final) el.final.style.display = "none";
 }
 
 boot();
+
 
 
 

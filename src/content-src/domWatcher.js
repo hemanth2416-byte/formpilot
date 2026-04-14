@@ -5,8 +5,9 @@
  * after a 300 ms debounce. Caller is responsible for stopping the
  * watcher when no longer needed (e.g. after fill completes).
  *
- * Also exports watchForCaptcha(btn) which hides the floating trigger button
- * whenever a captcha iframe is present on the page and restores it when gone.
+ * Also exports watchForCaptcha(btn, onChange) plus hasActiveCaptcha() so the
+ * content UI can pause on real CAPTCHA challenges without being tripped by
+ * passive badges that are always present on some job sites.
  */
 
 /** @type {MutationObserver|null} */
@@ -82,6 +83,11 @@ export function stopWatcher() {
 // ── Captcha detection ─────────────────────────────────────────────────────────
 
 const CAPTCHA_SELECTOR = [
+  '.g-recaptcha',
+  '.h-captcha',
+  '.cf-turnstile',
+  '.grecaptcha-badge',
+  '[data-sitekey]',
   'iframe[src*="recaptcha"]',
   'iframe[src*="hcaptcha"]',
   'iframe[src*="turnstile"]',
@@ -95,8 +101,40 @@ let _captchaObserver = null;
  * Returns true if a captcha iframe is currently present in the document.
  * @returns {boolean}
  */
-function hasCaptcha() {
-  return document.querySelector(CAPTCHA_SELECTOR) !== null;
+function isVisible(el) {
+  if (!(el instanceof Element)) return false;
+  const style = window.getComputedStyle(el);
+  if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function isPassiveBadge(el) {
+  if (!(el instanceof Element)) return false;
+  const rect = el.getBoundingClientRect();
+  const src = String(el.getAttribute("src") || "").toLowerCase();
+  const cls = String(el.className || "").toLowerCase();
+  const title = String(el.getAttribute("title") || "").toLowerCase();
+
+  if (cls.includes("grecaptcha-badge")) return true;
+  if (src.includes("/anchor") && rect.height <= 90) return true;
+  if (title.includes("recaptcha") && rect.height <= 90) return true;
+  if (rect.width <= 90 && rect.height <= 90) return true;
+  return false;
+}
+
+export function hasActiveCaptcha() {
+  const candidates = Array.from(document.querySelectorAll(CAPTCHA_SELECTOR));
+  for (const el of candidates) {
+    if (!isVisible(el)) continue;
+    if (isPassiveBadge(el)) continue;
+    return true;
+  }
+
+  const pageText = String(document.body?.innerText || "").toLowerCase();
+  return /verify you are human|i am not a robot|complete the captcha|security check/i.test(pageText);
 }
 
 /**
@@ -105,10 +143,15 @@ function hasCaptcha() {
  * restored. Uses a MutationObserver so the button reacts to dynamic changes.
  *
  * @param {HTMLElement} triggerBtn - The floating FormPilot trigger button.
+ * @param {(active:boolean) => void} [onChange] - Called when active captcha state changes.
  */
-export function watchForCaptcha(triggerBtn) {
+export function watchForCaptcha(triggerBtn, onChange = () => {}) {
+  let lastState = null;
+
   function update() {
-    if (hasCaptcha()) {
+    const active = hasActiveCaptcha();
+
+    if (active) {
       // Do not fully disable the trigger on pages with persistent recaptcha badges
       // (e.g. Adobe careers), otherwise the button feels "locked".
       triggerBtn.style.opacity = "0.55";
@@ -116,6 +159,11 @@ export function watchForCaptcha(triggerBtn) {
     } else {
       triggerBtn.style.opacity = "0.88";
       triggerBtn.style.pointerEvents = "auto";
+    }
+
+    if (lastState !== active) {
+      lastState = active;
+      onChange(active);
     }
   }
 

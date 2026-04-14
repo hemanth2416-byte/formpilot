@@ -326,6 +326,43 @@ html, body {
   flex-shrink: 0;
 }
 
+#resumeProgress {
+  padding: 6px 16px 4px;
+}
+
+.upload-progress-track {
+  width: 100%;
+  height: 6px;
+  background: rgba(255,255,255,0.15);
+  border-radius: 3px;
+  margin: 8px 0;
+  overflow: hidden;
+}
+
+.upload-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(
+    90deg,
+    var(--fp-purple, #7c3aed),
+    var(--fp-gold, #f59e0b)
+  );
+  border-radius: 3px;
+  transition: width 0.4s ease;
+}
+
+.upload-stage-label {
+  font-size: 13px;
+  color: rgba(255,255,255,0.8);
+  margin-bottom: 4px;
+}
+
+.upload-stage-pct {
+  font-size: 11px;
+  color: rgba(255,255,255,0.5);
+  text-align: right;
+}
+
 .chip {
   padding: 8px 16px;
   border-radius: 999px;
@@ -441,6 +478,52 @@ html, body {
   transform: scale(0.95);
 }
 
+.qa-nav-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 12px;
+  gap: 8px;
+  padding: 0 16px 4px;
+}
+
+.qa-btn-skip,
+.qa-btn-back {
+  padding: 6px 16px;
+  border-radius: 20px;
+  border: 1px solid rgba(255,255,255,0.25);
+  background: transparent;
+  color: rgba(255,255,255,0.6);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.qa-btn-skip:hover,
+.qa-btn-back:hover {
+  background: rgba(255,255,255,0.1);
+  color: white;
+}
+
+.qa-error {
+  color: #fca5a5;
+  font-size: 12px;
+  margin: 6px 16px 0;
+  display: none;
+}
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+.shake {
+  animation: shake 0.35s ease;
+}
+
 .final-actions {
   position: fixed;
   bottom: 0;
@@ -480,4 +563,48 @@ html, body {
 .messages::-webkit-scrollbar-thumb {
   background: rgba(74,31,168,0.25);
   border-radius: 99px;
+}
+
+#finalActions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 20px;
+  padding: 0 16px;
+}
+
+.btn-primary-fp {
+  padding: 14px;
+  border-radius: 12px;
+  background: linear-gradient(
+    135deg,
+    var(--fp-purple, #7c3aed),
+    var(--fp-gold, #f59e0b)
+  );
+  color: white;
+  font-weight: 700;
+  font-size: 15px;
+  border: none;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+
+.btn-primary-fp:hover {
+  opacity: 0.9;
+}
+
+.btn-secondary-fp {
+  padding: 10px;
+  border-radius: 12px;
+  background: transparent;
+  border: 1px solid rgba(255,255,255,0.25);
+  color: rgba(255,255,255,0.7);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.btn-secondary-fp:hover {
+  background: rgba(255,255,255,0.1);
+  color: white;
 }
